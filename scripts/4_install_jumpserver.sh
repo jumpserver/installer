@@ -45,7 +45,7 @@ function post_install() {
 
   echo_yellow "1. $(gettext 'You can use the following command to start, and then visit')"
   echo "cd ${PROJECT_DIR}"
-  echo "./jmsctl.sh start"
+  echo "$1"
 
   echo_yellow "\n2. $(gettext 'Other management commands')"
   echo "./jmsctl.sh stop"
@@ -76,6 +76,7 @@ function post_install() {
 }
 
 function main() {
+  local start_command="./jmsctl.sh start"
   check_jdmc_deployment || exit 1
   echo_logo
   pre_install
@@ -96,10 +97,13 @@ function main() {
     exit 1
   fi
 
-  # The EE migration command boots Django and reads JDMC's license before
-  # it can touch the business database.
+  # Start JDMC before Django reads the EE license during database setup.
   if is_jdmc_enabled; then
-    container_jdmc_action deploy || exit 1
+    container_jdmc_action deploy || {
+      [[ $? == "$JDMC_LEGACY_DEPLOY_FAILED" ]] || exit 1
+      warn_jdmc_unavailable "JDMC could not start during the upgrade from legacy storage. Check the JDMC startup errors, then retry ./jmsctl.sh start jdmc"
+      start_command="./jmsctl.sh start --skip-jdmc"
+    }
   fi
 
   echo_green "\n>>> $(gettext 'Initialize Database')"
@@ -118,7 +122,7 @@ function main() {
     exit 1
   }
   installation_log "install"
-  post_install
+  post_install "$start_command"
 }
 
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
