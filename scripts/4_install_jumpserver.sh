@@ -112,15 +112,14 @@ function main() {
     exit 1
   fi
 
-  if ! set_current_version; then
-    log_error "Failed to update CURRENT_VERSION"
-    exit 1
-  fi
-
   ensure_current_installer_link || {
     log_error "Failed to update /opt/current/installer"
     exit 1
   }
+  if ! set_current_version; then
+    log_error "Failed to update CURRENT_VERSION"
+    exit 1
+  fi
   installation_log "install"
   post_install "$start_command"
 }

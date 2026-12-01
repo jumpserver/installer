@@ -273,7 +273,6 @@ function upgrade_config() {
   if docker image inspect -f '{{.Id}}' jumpserver/mysql:8.0 &>/dev/null; then
     docker tag jumpserver/mysql:8.0 mysql:8.0
   fi
-  check_and_set_config "CURRENT_VERSION" "${VERSION}"
   check_and_set_config "CLIENT_MAX_BODY_SIZE" "4096m"
   check_and_set_config "SERVER_HOSTNAME" "${HOSTNAME}"
   check_and_set_config "JUMPSERVER_ENABLE_FONT_SMOOTHING" "true"
@@ -757,6 +756,11 @@ function main() {
   (upgrade_docker) || exit 1
   (upgrade_compose) || exit 1
 
+  # A failed switch must leave the old version and pending PostgreSQL recovery available for retry.
+  ensure_current_installer_link || {
+    log_error "Failed to update /opt/current/installer"
+    exit 1
+  }
   persist_installer_version || {
     log_error "Failed to update ${STATIC_ENV}"
     exit 1
@@ -771,10 +775,6 @@ function main() {
   fi
   complete_internal_postgresql_upgrade || {
     log_error "PostgreSQL migrated, but application recovery is incomplete; retry the same upgrade"
-    exit 1
-  }
-  ensure_current_installer_link || {
-    log_error "Failed to update /opt/current/installer"
     exit 1
   }
   UPGRADE_COMMITTED=1
