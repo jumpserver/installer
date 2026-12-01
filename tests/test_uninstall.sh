@@ -85,8 +85,12 @@ remove_jmsctl() { calls+=(jmsctl); }
 if main; then
   fail 'Uninstall must fail when services cannot be stopped'
 fi
-assert_eq 'retire stop' "${calls[*]}" 'Destructive cleanup must not continue after stop failure'
+assert_eq 'stop' "${calls[*]}" 'CE must stop before cleanup and leave JDMC alone'
 
+export USE_XPACK=1 VERSION=dev-ee
+calls=()
+if main; then fail 'EE uninstall must propagate a stop failure'; fi
+assert_eq 'retire stop' "${calls[*]}" 'Destructive cleanup must not continue after stop failure'
 stop_services() { calls+=(stop); }
 calls=()
 main

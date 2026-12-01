@@ -62,6 +62,33 @@ if [[ "${ce_config}" == *'jms_video-worker'* ]]; then
 fi
 printf 'PASS: CE excludes video-worker and disables KoKo submission\n'
 
+(
+  cd "${TEST_ROOT}"
+  export JS_CONFIG_DIR="${TEST_TMP_ROOT}/compose-ee"
+  mkdir -p "${JS_CONFIG_DIR}/jdmc/config/core"
+  cp config-example.txt "${JS_CONFIG_DIR}/config.txt"
+  . ./scripts/utils.sh
+  export VERSION=v5.2.0-ee USE_XPACK=1
+  set_config VOLUME_DIR "${JS_CONFIG_DIR}/jumpserver"
+  set_config HTTP_PORT 8080
+  gen_safe_config >/dev/null
+  compose_cmd=$(get_docker_compose_cmd_line)
+  ${compose_cmd} --env-file "${CONFIG_FILE}" config --format json >"${JS_CONFIG_DIR}/stack.json"
+  python3 - "${JS_CONFIG_DIR}/stack.json" <<'PYTEST'
+import json
+import sys
+
+services = json.load(open(sys.argv[1]))['services']
+assert not services['core'].get('ports'), 'Core must not publish a host port'
+published = [(name, port['target']) for name, service in services.items()
+             for port in service.get('ports', []) if str(port['published']) == '8080']
+assert published == [('web', 80)], published
+for name in ('core', 'celery'):
+    assert any(v['target'] == '/run/jdmc-core' and v['read_only'] for v in services[name]['volumes'])
+PYTEST
+)
+printf 'PASS: EE Web is the only service publishing host port 8080 with JDMC enabled\n'
+
 custom_web_proxy_config=$(
   cd "${TEST_ROOT}"
   export JS_CONFIG_DIR="${test_dir}"

@@ -43,9 +43,10 @@ SCRIPT_DIR=${BASE_DIR}
 CONFIG_DIR=${JS_CONFIG_DIR}
 CONFIG_FILE="${CONFIG_DIR}/config.txt"
 CONFIG_SAFE_FILE="${CONFIG_DIR}/config_safe.txt"
-VERSION=v5.1.0-ce
+VERSION=${TEST_INSTALL_VERSION:-v5.1.0-ce}
 OS=$(/usr/bin/uname -s)
 . "${INSTALLER_SOURCE_ROOT}/scripts/gists/conf.sh"
+. "${INSTALLER_SOURCE_ROOT}/scripts/gists/jdmc.sh"
 . "${INSTALLER_SOURCE_ROOT}/scripts/gists/service.sh"
 gettext() { printf '%s\n' "$1"; }
 echo_logo() { :; }
@@ -59,21 +60,19 @@ read_from_input() { :; }
 random_str() { printf 'generated-%s\n' "$1"; }
 get_host_ip() { printf '127.0.0.1\n'; }
 set_openbao() { :; }
-configure_jdmc() { :; }
 record_stage() {
   printf '%s:%s\n' "$1" "$(get_config CURRENT_VERSION)" >>"${INSTALL_FLOW_EVENTS}"
 }
 prepare_config() { record_stage prepare; }
 perform_db_migrations() { record_stage migrations; [[ "${FAIL_STAGE}" != migrations ]]; }
-ensure_current_installer_link() { :; }
-install_jdmc() { record_stage jdmc; [[ "${FAIL_STAGE}" != jdmc ]]; }
+ensure_current_installer_link() { record_stage link; [[ "${FAIL_STAGE}" != link ]]; }
+container_jdmc_action() { record_stage "jdmc-$1"; [[ "${FAIL_STAGE}" != jdmc ]]; }
 installation_log() { record_stage "success-$1"; }
 stop_disabled_video_worker() { :; }
 prepare_video_worker_volume() { :; }
 prepare_ansible_executor() { :; }
 get_docker_compose_cmd_line() { printf 'docker compose\n'; }
-docker() { :; }
-start_jdmc() { record_stage start; }
+docker() { if [[ "$*" == 'compose up -d' ]]; then record_stage start; fi; }
 if [[ "${FAIL_STAGE}" == version ]]; then
   set_current_version() { return 1; }
 fi
@@ -126,7 +125,7 @@ for quick_script in quick_start.sh cn-quick_start.sh; do
   set_config DB_PORT 4406
   sed "s@/opt@${case_dir}/opt@g" "${TEST_ROOT}/${quick_script}" >"${case_dir}/quick.sh"
   VERSION=regression bash "${case_dir}/quick.sh" >"${case_dir}/output.log" 2>&1
-  assert_eq $'prepare:v5.0.0-ce\ndocker-prepare:v5.0.0-ce\nimages:v5.0.0-ce\nmigrations:v5.0.0-ce\njdmc:v5.0.0-ce\nsuccess-install:v5.1.0-ce\nstart:v5.1.0-ce' \
+  assert_eq $'prepare:v5.0.0-ce\ndocker-prepare:v5.0.0-ce\nimages:v5.0.0-ce\nmigrations:v5.0.0-ce\nlink:v5.0.0-ce\nsuccess-install:v5.1.0-ce\nstart:v5.1.0-ce\nlink:v5.1.0-ce' \
     "$(cat "${INSTALL_FLOW_EVENTS}")" "${quick_script} must preserve the install entry point when a version marker exists"
   assert_eq root "$(get_config DB_USER)" 'bootstrap must preserve the existing database user'
   assert_eq legacy-password "$(get_config DB_PASSWORD)" 'bootstrap must preserve the existing database password'
@@ -194,19 +193,29 @@ assert_eq jumpserver "$(get_config DB_USER)" 'new installation must still create
 assert_eq generated-26 "$(get_config DB_PASSWORD)" 'new installation must generate its business password'
 assert_eq generated-32 "$(get_config MYSQL_ROOT_PASSWORD)" 'new installation must generate its root password'
 assert_eq v5.1.0-ce "$(get_config CURRENT_VERSION)" 'successful installation must persist its version'
-assert_eq $'prepare:\ndocker-prepare:\nimages:\nmigrations:\njdmc:\nsuccess-install:v5.1.0-ce' \
+assert_eq $'prepare:\ndocker-prepare:\nimages:\nmigrations:\nlink:\nsuccess-install:v5.1.0-ce' \
   "$(cat "${INSTALL_FLOW_EVENTS}")" 'the version must be written only after all installation stages succeed'
 printf 'PASS: new installation writes its version only after successful setup\n'
 
-for stage in docker images migrations jdmc version; do
+for stage in docker images migrations link jdmc version; do
   prepare_case "failed-${stage}"
   export FAIL_STAGE=${stage}
-  if bash "${installer_dir}/jmsctl.sh" install >"${case_dir}/output.log" 2>&1; then
+  install_version=v5.1.0-ce
+  if [[ "${stage}" == jdmc ]]; then
+    install_version=v5.1.0-ee
+    set_config USE_XPACK 1
+  fi
+  if TEST_INSTALL_VERSION=${install_version} bash "${installer_dir}/jmsctl.sh" install >"${case_dir}/output.log" 2>&1; then
     fail "installation must fail when ${stage} fails"
   fi
   assert_eq '' "$(get_config CURRENT_VERSION)" "${stage} failure must not record a completed installation"
   if [[ "$(cat "${INSTALL_FLOW_EVENTS}")" == *success-install* ]]; then
     fail "${stage} failure must not report installation success"
+  fi
+  if [[ "${stage}" == link ]]; then
+    assert_contains "$(cat "${case_dir}/output.log")" 'Failed to update /opt/current/installer'
+    FAIL_STAGE='' bash "${installer_dir}/jmsctl.sh" install >"${case_dir}/output.log" 2>&1
+    assert_eq v5.1.0-ce "$(get_config CURRENT_VERSION)" 'retry must record the version once the link succeeds'
   fi
 done
 printf 'PASS: installation failures and version-write failures never record success\n'
@@ -219,7 +228,7 @@ printf 'switched\n' >"${case_dir}/volume/postgresql/data.upgrade18/phase"
 cat >>"${installer_dir}/scripts/utils.sh" <<'EOF'
 . "${INSTALLER_SOURCE_ROOT}/scripts/gists/common.sh"
 . "${INSTALLER_SOURCE_ROOT}/scripts/gists/service.sh"
-configure_jdmc() { record_stage unexpected-start; return 1; }
+set_openbao() { record_stage unexpected-start; return 1; }
 EOF
 if bash "${installer_dir}/jmsctl.sh" start >"${case_dir}/stdout" 2>"${case_dir}/stderr"; then
   fail 'start must fail while PostgreSQL recovery is pending'

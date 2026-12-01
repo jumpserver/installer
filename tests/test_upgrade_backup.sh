@@ -135,7 +135,7 @@ cat >"${SCRIPT_DIR}/3_load_images.sh" <<'EOF'
 #!/usr/bin/env bash
 . "${UPGRADE_TEST_ROOT}/scripts/3_load_images.sh"
 IMAGE_DIR=${UPGRADE_TEST_IMAGES}
-main
+main "$@"
 EOF
 export USE_XPACK=0 OFFLINE_IMAGE_SERVICES=core
 export VAULT_ENABLED=false SSH_CA_ENABLED=false
@@ -147,7 +147,6 @@ write_upgrade_recovery_state() { :; }
 check_compose_install() { :; }
 backup_config() { :; }
 update_config_if_need() { :; }
-configure_jdmc() { :; }
 db_migrations() { printf 'migrations\n' >>"${BACKUP_EVENTS}"; }
 upgrade_docker() { cd "${BASE_DIR}"; }
 upgrade_compose() { cd "${BASE_DIR}"; }
@@ -155,9 +154,82 @@ complete_internal_postgresql_upgrade() {
   assert_eq "${PROJECT_DIR}" "${PWD}" 'application recovery must run from the installer root after binary upgrades'
 }
 ensure_current_installer_link() { :; }
-upgrade_jdmc() { :; }
-persist_installer_version() { :; }
+STATIC_ENV="${test_dir}/static.env"
+cp "${TEST_ROOT}/static.env" "${STATIC_ENV}"
 installation_log() { printf 'success\n' >>"${BACKUP_EVENTS}"; }
+
+# Start after database cutover with the original writer snapshot. Exercise the
+# upgrade commit, EXIT cleanup and application recovery on two separate runs.
+(
+  . "${TEST_ROOT}/scripts/gists/postgresql-upgrade-standalone.sh"
+  export AUTO_INSTALL=1 SKIP_BACKUP_DB=1
+  JS_CONFIG_DIR="${test_dir}/retry-config"
+  CONFIG_DIR=${JS_CONFIG_DIR}
+  mkdir -p "${CONFIG_DIR}"
+  cp "${CONFIG_FILE}" "${CONFIG_DIR}/config.txt"
+  CONFIG_FILE="${CONFIG_DIR}/config.txt"
+  CONFIG_SAFE_FILE="${CONFIG_DIR}/config_safe.txt"
+  STATIC_ENV="${CONFIG_DIR}/static.env"
+  target=${VERSION}
+  VERSION=v5.0.0-ce
+  set_config CURRENT_VERSION "${VERSION}"
+  printf 'export VERSION=%s\n' "${VERSION}" >"${STATIC_ENV}"
+  set_config DB_ENGINE postgresql
+  set_config DB_HOST postgresql
+  set_config VOLUME_DIR "${test_dir}/retry-volume"
+  PG18_DATA="${test_dir}/retry-volume/postgresql/data"
+  PG18_WORK="${PG18_DATA}.upgrade18"
+  mkdir -p "${PG18_WORK}" "${PG18_DATA}" "${SCRIPT_DIR}/gists"
+  printf '18\n' >"${PG18_DATA}/PG_VERSION"
+  printf 'switched\n' >"${PG18_WORK}/phase"
+  printf '/jms_core true always 0 core\n' >"${PG18_WORK}/writers"
+  cat >"${SCRIPT_DIR}/gists/postgresql-upgrade.sh" <<'EOF'
+. "${TEST_ROOT}/scripts/gists/postgresql-upgrade.sh"
+# The test owns the temporary cluster and simulates its PostgreSQL 18 server.
+pg18_paths() { PG18_WORK="${PG18_DATA}.upgrade18"; }
+pg18_sql() { echo 18; }
+EOF
+  flock() { :; }
+  sync() { :; }
+  get_enabled_services() { echo core; }
+  get_db_compose_cmd() { echo recovery_compose; }
+  wait_container_healthy() { :; }
+  db_redis_start() { :; }
+  wait_db_redis_healthy() { :; }
+  prepare_services_for_start() { :; }
+  get_docker_compose_cmd_line() { echo recovery_compose; }
+  recovery_compose() { printf 'compose %s\n' "$*" >>"${BACKUP_EVENTS}"; }
+  docker() {
+    case "$1" in
+      inspect)
+        if [[ "${3:-}" == '{{.State.Running}}' ]]; then echo false; else echo healthy; fi
+        ;;
+      image) echo sha256:installed ;;
+      stop|update) echo "$*" >>"${BACKUP_EVENTS}" ;;
+    esac
+  }
+  ensure_current_installer_link() { return "${link_status}"; }
+
+  link_status=1
+  : >"${BACKUP_EVENTS}"
+  if (main) >"${test_dir}/link.log" 2>&1; then fail 'failed installer switch must abort upgrade'; fi
+  assert_contains "$(cat "${test_dir}/link.log")" 'Failed to update /opt/current/installer'
+  assert_eq "${VERSION}" "$(get_config CURRENT_VERSION)"
+  assert_eq "export VERSION=${VERSION}" "$(cat "${STATIC_ENV}")"
+  assert_eq switched "$(cat "${PG18_WORK}/phase")"
+  assert_contains "$(cat "${BACKUP_EVENTS}")" 'stop jms_core'
+  [[ "$(cat "${BACKUP_EVENTS}")" != *'compose up -d core'* ]] || fail 'application recovery started before the switch'
+
+  link_status=0
+  : >"${BACKUP_EVENTS}"
+  (main) >"${test_dir}/retry.log" 2>&1
+  assert_eq "${target}" "$(get_config CURRENT_VERSION)"
+  assert_eq "export VERSION=${target}" "$(cat "${STATIC_ENV}")"
+  assert_eq complete "$(cat "${PG18_WORK}/phase")"
+  assert_contains "$(cat "${BACKUP_EVENTS}")" 'compose up -d core'
+  assert_contains "$(cat "${BACKUP_EVENTS}")" 'update --restart=always /jms_core'
+)
+printf 'PASS: a failed installer switch preserves both versions and PostgreSQL recovery can retry\n'
 
 for selected_db_image in mariadb:10.6 postgres:18.7-trixie; do
   select_database "${selected_db_image}"
@@ -207,22 +279,21 @@ AUTO_INSTALL=1 backup_db </dev/null >"${test_dir}/backup.log"
 assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
 
 # JDMC's full-upgrade worker exports AUTO_INSTALL=1 and has no interactive
-# stdin. Run the real upgrade_jdmc function, mocking only its host operations.
+# stdin. Exercise image selection and mock the container deployment.
 (
-  . "${TEST_ROOT}/scripts/gists/jdmc.sh"
-  export USE_XPACK=1 AUTO_INSTALL=1
+  export USE_XPACK=1 AUTO_INSTALL=1 VERSION=v5.1.0-ee
   listed_image='jumpserver/chen:v3.10.21'
   retire_merged_services() { printf '%s\n' "$1" >>"${BACKUP_EVENTS}"; }
   jdmc_action_result=0
-  check_jdmc_runtime() { :; }
-  check_jdmc_installed() { return 0; }
-  run_jdmc_package_action() {
+  configure_container_jdmc() { :; }
+  container_jdmc_action() {
     printf 'jdmc-%s\n' "$1" >>"${BACKUP_EVENTS}"
     return "${jdmc_action_result}"
   }
-  ensure_jdmc_ha_dependencies() { :; }
-  printf 'mock archive\n' >"${UPGRADE_TEST_IMAGES}/jdmc:${VERSION}.zst"
-  printf 'sha256:installed\n' >"${UPGRADE_TEST_IMAGES}/jdmc:${VERSION}.sha256"
+  for service in core jdmc; do
+    printf 'mock archive\n' >"${UPGRADE_TEST_IMAGES}/${service}:${VERSION}.zst"
+    printf 'sha256:installed\n' >"${UPGRADE_TEST_IMAGES}/${service}:${VERSION}.sha256"
+  done
 
   for selected_db_image in mariadb:10.6 postgres:18.7-trixie; do
     select_database "${selected_db_image}"
@@ -232,9 +303,9 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
       auto_started=${SECONDS}
       (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1
       (( SECONDS - auto_started < 30 )) || fail 'JDMC unattended upgrades must not wait for backup confirmation'
-      expected_events=''
-      [[ -z "${installed_db_image}" ]] || expected_events=$'backup\n'
-      expected_events+=$'stop\nmigrations\njdmc-upgrade\nremove\nsuccess'
+      expected_events=$'jdmc-deploy\n'
+      [[ -z "${installed_db_image}" ]] || expected_events+=$'backup\n'
+      expected_events+=$'stop\nmigrations\nremove\nsuccess'
       expected_events+=$'\n'"rmi -f ${listed_image}"
       assert_eq "${expected_events}" "$(cat "${BACKUP_EVENTS}")"
       assert_eq "${VERSION}" "$(get_config CURRENT_VERSION)"
@@ -245,23 +316,20 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
   jdmc_action_result=1
   set_config CURRENT_VERSION v3.10.21
   : >"${BACKUP_EVENTS}"
-  if (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1; then
-    fail 'JDMC package upgrade failure must remain fatal after accepting backup failure'
-  fi
-  assert_eq $'backup\nstop\nmigrations\njdmc-upgrade' "$(cat "${BACKUP_EVENTS}")"
-  assert_eq v3.10.21 "$(get_config CURRENT_VERSION)"
-  assert_contains "$(cat "${test_dir}/jdmc-upgrade.log")" 'Failed to upgrade JDMC'
+  (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1
+  assert_eq $'jdmc-deploy\nbackup\nstop\nmigrations\nremove\nsuccess\n'"rmi -f ${listed_image}" "$(cat "${BACKUP_EVENTS}")"
+  assert_eq "${VERSION}" "$(get_config CURRENT_VERSION)"
+  assert_contains "$(cat "${test_dir}/jdmc-upgrade.log")" 'JDMC deployment failed'
 
   jdmc_action_result=0
   rm "${UPGRADE_TEST_IMAGES}/jdmc:${VERSION}.zst"
+  set_config CURRENT_VERSION v3.10.21
   : >"${BACKUP_EVENTS}"
-  if (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1; then
-    fail 'missing JDMC artifact must remain fatal even with an optional backup client'
-  fi
-  assert_eq '' "$(cat "${BACKUP_EVENTS}")"
-  assert_contains "$(cat "${test_dir}/jdmc-upgrade.log")" 'Failed to load Docker images'
+  (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1
+  assert_eq $'backup\nstop\nmigrations\nremove\nsuccess\n'"rmi -f ${listed_image}" "$(cat "${BACKUP_EVENTS}")"
+  assert_contains "$(cat "${test_dir}/jdmc-upgrade.log")" 'JDMC image unavailable'
 )
-printf 'PASS: JDMC unattended upgrades reach the host upgrade without waiting and retain fatal artifact/package checks\n'
+printf 'PASS: unattended EE upgrades deploy JDMC before backup and warn on JDMC failures\n'
 
 rm "${UPGRADE_TEST_IMAGES}/core:${VERSION}.zst"
 : >"${BACKUP_EVENTS}"

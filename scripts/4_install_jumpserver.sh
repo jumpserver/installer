@@ -25,15 +25,7 @@ function pre_install() {
     exit 1
   fi
 
-  found=0
-  for cmd in python python2 python3; do
-    if command -v "$cmd" &>/dev/null; then
-      found=1
-    break
-  fi
-  done
-  
-  if [ $found -eq 0 ]; then
+  if ! get_python >/dev/null; then
     log_error "$(gettext 'command not found, Please install it first') python"
     exit 1
   fi
@@ -53,7 +45,7 @@ function post_install() {
 
   echo_yellow "1. $(gettext 'You can use the following command to start, and then visit')"
   echo "cd ${PROJECT_DIR}"
-  echo "./jmsctl.sh start"
+  echo "$1"
 
   echo_yellow "\n2. $(gettext 'Other management commands')"
   echo "./jmsctl.sh stop"
@@ -84,9 +76,11 @@ function post_install() {
 }
 
 function main() {
+  local start_command="./jmsctl.sh start"
+  check_jdmc_deployment || exit 1
   echo_logo
   pre_install
-  prepare_config
+  prepare_config || exit 1
 
   echo_green "\n>>> $(gettext 'Install and Configure Docker')"
   if ! bash "${BASE_DIR}/2_install_docker.sh"; then
@@ -97,14 +91,19 @@ function main() {
   if ! bash "${BASE_DIR}/1_config_jumpserver.sh"; then
     exit 1
   fi
-  if ! configure_jdmc; then
-    log_error "Failed to configure JDMC"
+
+  echo_green "\n>>> $(gettext 'Loading Docker Image')"
+  if ! ALLOW_MISSING_DB_IMAGE=1 bash "${BASE_DIR}/3_load_images.sh"; then
     exit 1
   fi
 
-  echo_green "\n>>> $(gettext 'Loading Docker Image')"
-  if ! bash "${BASE_DIR}/3_load_images.sh"; then
-    exit 1
+  # Start JDMC before Django reads the EE license during database setup.
+  if is_jdmc_enabled; then
+    container_jdmc_action deploy || {
+      [[ $? == "$JDMC_LEGACY_DEPLOY_FAILED" ]] || exit 1
+      warn_jdmc_unavailable "JDMC could not start during the upgrade from legacy storage. Check the JDMC startup errors, then retry ./jmsctl.sh start jdmc"
+      start_command="./jmsctl.sh start --skip-jdmc"
+    }
   fi
 
   echo_green "\n>>> $(gettext 'Initialize Database')"
@@ -117,19 +116,12 @@ function main() {
     log_error "Failed to update /opt/current/installer"
     exit 1
   }
-  install_jdmc || {
-    jdmc_status=$?
-    log_error "Failed to install JDMC"
-    exit "${jdmc_status}"
-  }
-
   if ! set_current_version; then
     log_error "Failed to update CURRENT_VERSION"
     exit 1
   fi
-
   installation_log "install"
-  post_install
+  post_install "$start_command"
 }
 
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then

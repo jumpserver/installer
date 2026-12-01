@@ -30,13 +30,15 @@ export COMPOSE_FAILURE_ROOT="${test_dir}"
 export COMPOSE_FAILURE_SOURCE="${TEST_ROOT}"
 cat >"${fixture}/scripts/utils.sh" <<'EOF'
 . "${COMPOSE_FAILURE_SOURCE}/scripts/gists/common.sh"
+. "${COMPOSE_FAILURE_SOURCE}/scripts/gists/jdmc.sh"
+. "${COMPOSE_FAILURE_SOURCE}/scripts/gists/postgresql-upgrade-standalone.sh"
+VERSION=${TEST_VERSION:-dev-ce}
 CONFIG_FILE="${COMPOSE_FAILURE_ROOT}/config.txt"
 UNCHECK_DEPENDENCIES=1
 gen_safe_config() { :; }
 get_config() { printf '%s\n' "${2:-}"; }
 get_config_or_env() { printf '%s\n' "${!1:-1}"; }
 set_openbao() { :; }
-configure_jdmc() { :; }
 stop_disabled_video_worker() { :; }
 retire_merged_services() {
   printf 'legacy %s\n' "$*" >>"${COMPOSE_FAILURE_ROOT}/events"
@@ -61,32 +63,27 @@ unexpected_compose() {
 }
 remove_stopped_openbao_init_container() { printf 'cleanup\n' >>"${COMPOSE_FAILURE_ROOT}/events"; }
 ensure_current_installer_link() { printf 'link\n' >>"${COMPOSE_FAILURE_ROOT}/events"; }
-start_jdmc() { printf 'jdmc\n' >>"${COMPOSE_FAILURE_ROOT}/events"; }
-stop_jdmc() { :; }
+container_jdmc_action() { printf 'jdmc %s\n' "$1" >>"${COMPOSE_FAILURE_ROOT}/events"; }
 EOF
 
 for COMPOSE_FAILURE_OUTPUT in '' unexpected_compose; do
   export COMPOSE_FAILURE_OUTPUT
-  for scenario in main start stop restore; do
+  for scenario in cmd start stop restore; do
     printf '0\n' >"${test_dir}/count"
     : >"${test_dir}/events"
-    export COMPOSE_FAIL_AT=2
+    export COMPOSE_FAIL_AT=1
     status=0
     expected_events=''
     case "${scenario}" in
-      main)
-        export COMPOSE_FAIL_AT=1
-        bash +e +u "${fixture}/jmsctl.sh" start >"${test_dir}/stdout" 2>"${test_dir}/stderr" || status=$?
-        ;;
-      start)
-        bash +e +u "${fixture}/jmsctl.sh" start >"${test_dir}/stdout" 2>"${test_dir}/stderr" || status=$?
+      cmd|start)
+        bash +e +u "${fixture}/jmsctl.sh" "${scenario}" >"${test_dir}/stdout" 2>"${test_dir}/stderr" || status=$?
         ;;
       stop)
+        export COMPOSE_FAIL_AT=2
         expected_events='legacy stop'
         bash +e +u "${fixture}/jmsctl.sh" stop ignore_db >"${test_dir}/stdout" 2>"${test_dir}/stderr" || status=$?
         ;;
       restore)
-        export COMPOSE_FAIL_AT=1
         bash +e +u -c '
           . "$1/scripts/6_db_restore.sh" unused-backup
           CORE_WAS_RUNNING=1
@@ -140,8 +137,8 @@ run_jmsctl stop razor
 assert_eq $'legacy stop razor\ncompose stop razor\ncompose rm -f razor' "$(cat "${test_dir}/events")"
 run_jmsctl stop web
 assert_eq $'compose stop web\ncompose rm -f web' "$(cat "${test_dir}/events")"
-run_jmsctl stop jdmc
-assert_eq '' "$(cat "${test_dir}/events")"
+TEST_VERSION=dev-ee run_jmsctl stop jdmc
+assert_eq 'jdmc stop' "$(cat "${test_dir}/events")"
 if LEGACY_STOP_STATUS=1 run_jmsctl stop; then
   fail 'shutdown must report failure if a legacy container cannot stop'
 fi

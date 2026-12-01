@@ -253,22 +253,30 @@ function get_docker_compose_cmd_line() {
   http_port=$(get_config HTTP_PORT)
   cap_addon=$(get_config CAP_ADDON)
 
-  cmd="docker compose"
+  cmd="env"
+  # Older Web images select the JDMC proxy using USE_XPACK from Compose.
+  if [[ "$(get_config_or_env USE_XPACK)" == 1 ]] && ! is_enterprise_edition; then
+    cmd+=" USE_XPACK=0"
+  fi
+  services=$(get_docker_compose_services "ignore_db")
+  if [[ " ${services} " == *" ansible-executor "* ]]; then
+    local executor_tag
+    executor_tag=$(get_ansible_executor_tag) || return 1
+    cmd+=" ANSIBLE_EXECUTOR_TAG=${executor_tag}"
+  fi
+  cmd+=" docker compose"
   if [[ "${use_ipv6}" != "1" ]]; then
     cmd+=" -f compose/network.yml"
   else
     cmd+=" -f compose/network-v6.yml"
   fi
-  services=$(get_docker_compose_services "ignore_db")
-
-  for service in $services; do
-      if [[ "${service}" == "ansible-executor" ]]; then
-        local executor_tag
-        executor_tag=$(get_ansible_executor_tag) || return 1
-        cmd="env ANSIBLE_EXECUTOR_TAG=${executor_tag} ${cmd}"
-      fi
-      cmd+=" -f compose/${service}.yml"
+  for service in ${services}; do
+    cmd+=" -f compose/${service}.yml"
   done
+  if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
+    if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/jdmc.yml"; fi
+    if [[ " ${services} " == *" celery "* ]]; then cmd+=" -f compose/jdmc-celery.yml"; fi
+  fi
 
   if [[ "${ignore_db}" != "ignore_db" ]]; then
     db_yml=$(get_db_compose_yml) || return 1
@@ -277,12 +285,13 @@ function get_docker_compose_cmd_line() {
     fi
   fi
 
-  if [[ -n "${https_port}" && "${https_port}" != "0" ]]; then
-    cmd+=" -f compose/web.https.yml"
-  fi
-
-  if [[ -n "${http_port}" && "${http_port}" != "0" ]]; then
-    cmd+=" -f compose/web.http.yml"
+  if [[ " ${services} " == *" web "* ]]; then
+    if [[ -n "${https_port}" && "${https_port}" != "0" ]]; then
+      cmd+=" -f compose/web.https.yml"
+    fi
+    if [[ -n "${http_port}" && "${http_port}" != "0" ]]; then
+      cmd+=" -f compose/web.http.yml"
+    fi
   fi
 
   if [[ "${cap_addon}" == "1" ]]; then
@@ -543,7 +552,10 @@ function get_db_compose_cmd() {
 function get_db_migrate_compose_cmd() {
   cmd=$(get_db_compose_cmd "all") || return 1
   cmd+=" -f compose/init-db.yml"
-  echo "$cmd"
+  if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
+    cmd+=" -f compose/jdmc.yml"
+  fi
+  echo "${cmd}"
 }
 
 function create_db_ops_env() {

@@ -2,29 +2,23 @@
 
 [English](jdmc.md) · [简体中文](zh-hans/jdmc.md) · [繁體中文](zh-hant/jdmc.md)
 
-JDMC is an enterprise-edition component. Enable it in `/opt/jumpserver/config/config.txt` with `USE_XPACK=1`. It is installed as a host systemd service and is not part of the Docker Compose stack. The community edition neither downloads nor installs JDMC; the enterprise edition always installs it, with no separate enable or disable switch.
+On enterprise nodes with `USE_XPACK=1`, the installer extracts the Compose files from the matching JDMC runtime image and starts a separate `jdmc` project. The enterprise offline bundle includes the image. Community packages skip JDMC and preserve existing JDMC and KOTL data on uninstall.
 
-## Image and installation
+## Startup and Core connectivity
 
-The installer pulls the JDMC artifact image according to `IMAGE_PULL_PREFIX` (`jumpserver/jdmc:${VERSION}` when unset), tags it as `${NAMESPACE:-jumpserver}/jdmc:${VERSION}` when needed, extracts `/dist`, and runs the bundled `scripts/install.sh` or `scripts/upgrade.sh`.
+The installer starts JDMC before the Core database migration. The host root account can sign in through PAM while Core is offline or its callback certificate is unavailable. Core calls JDMC over HTTPS on the management port (default `9898`), verifying the certificate and authenticating with a Bearer token. In the other direction, JDMC signs requests with the local node key and, for each connection, looks up the current `jms_core` address on `jms_net` through the local Docker socket. It connects directly to container port `8080`.
 
-JDMC follows the same pull and retag rules as Core and other first-party components. Enterprise offline packages always include this image.
+The node name, secret and callback configuration are mounted read-only into JDMC and the Core processes. To rotate the key, keep `node-name` and atomically replace `config/core/enrollment-secret` with a root-owned file of mode `0400`. After changing `JDMC_WEB_ADDR`, run `./jmsctl.sh start jdmc` to publish the callback port. Each HA node uses its own identity and local Core.
 
-Installation and upgrades try to install JDMC's HA host dependencies. If dependency installation fails or the dependency script is missing, the installer only emits a warning and single-node installation or upgrade continues. Dependencies must be satisfied before enabling HA; JDMC's HA `setup`, `prepare`, and `install` flows check and install dependencies again and abort HA deployment on failure.
+Use `./jmsctl.sh status jdmc` or `./jmsctl.sh tail jdmc` to inspect JDMC. Stopping the application stack with `./jmsctl.sh stop` leaves JDMC available. Use `./jmsctl.sh stop jdmc` to stop it explicitly. Docker restores previously running containers at boot with `unless-stopped`. JDMC uses the host Docker socket, configurable with `JDMC_DOCKER_SOCK`.
 
-The service follows `jmsctl.sh start/stop/restart/status`. View its logs with `./jmsctl.sh tail jdmc`. The installer configures `JDMC_SOCK_PATH=/opt/jumpserver/data/unshare/jdmc.sock` for Core, and Core enables JDMC integration automatically on the enterprise edition.
+## Data and upgrades
 
-## Data paths
+The host stores JDMC data in a `jdmc` directory alongside `VOLUME_DIR`. The `config`, `state`, `management`, and `backup` directories are mounted under `/data/jdmc` in the container. Include `config/core/` and `.installer/` when backing up node identity and TLS material. Existing dedicated backup disks remain mounted in place.
 
-During installation or upgrade, the installer passes the current `VOLUME_DIR` to the JDMC artifact scripts. JDMC uses it to configure the host-side Core Unix socket, logs, and backup paths, so an existing custom persistence directory can be reused without migrating to `/data/jumpserver` for the upgrade.
+Existing container installations reuse their verified persistent mounts and node identity. For a single-node native JDMC or v4 KOTL installation, the installer checks the image and Compose configuration, stops the old service, and backs up its data under `jdmc/.installer/migration-backup-*/data/`. The new release starts on its standard directories. If the directory backup fails, the installer warns, keeps the original files in place, and proceeds with startup. If clearing the old directories fails after a successful backup, the installer attempts to put the moved files back. It reports any restore failure with the backup path and still starts JDMC. A retry preserves data written by the new release. Back up and retire a legacy host HA cluster with its original installer before deploying container HA.
 
-JDMC also reads `VOLUME_DIR` from `/opt/jumpserver/config/config.txt` at startup. After changing it, run `systemctl restart jdmc` to reload JDMC paths. Changing `VOLUME_DIR` on an installed environment does not move existing JDMC data: stop the service and explicitly migrate the sibling `jdmc` directory first.
-
-## Migration from KOTL
-
-When upgrading from KOTL, the installer detects `/opt/kotl` and `kotl.service` and invokes the new JDMC artifact upgrade script to migrate data, configuration, and the systemd service. After a successful install or upgrade, the legacy `KOTL_ENABLED`, `JDMC_HOST_ENABLED`, and `JDMC_ENABLED` settings are removed; historical disabled values no longer take effect.
-
-The command-line service target is `jdmc`. `--skip-jdmc` exists only so a JDMC-initiated JumpServer restart does not stop JDMC itself; it is not a component switch.
+Restore or reconfigure legacy settings, licenses, SFTP credentials, backup schedules and history as needed. Import a V5 license after upgrading from V4. Specify custom log and replay directories with `JDMC_HOST_BACKUP_LOG_DIRS` and `JDMC_HOST_BACKUP_REPLAY_DIRS` as comma-separated absolute paths.
 
 ## Service preparation
 
