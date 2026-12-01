@@ -1,7 +1,6 @@
 services:
   core:
     extra_hosts:
-      - "host.docker.internal:host-gateway"
       - "jdmc.host.internal=${JDMC_CALLBACK_HOST:-host-gateway}"
     volumes:
       - type: bind

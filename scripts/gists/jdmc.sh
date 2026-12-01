@@ -452,6 +452,7 @@ function jdmc_compose() (
   bash "$release/host-compose.sh" --project-name jdmc -f - "$@" <<'YAML'
 services:
   jdmc:
+    container_name: jms_jdmc
     pull_policy: never
     environment:
       # Keep the deployed edition when JDMC replays installer commands.

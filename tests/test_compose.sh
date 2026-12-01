@@ -85,6 +85,9 @@ published = [(name, port['target']) for name, service in services.items()
 assert published == [('web', 80)], published
 for name in ('core', 'celery'):
     assert any(v['target'] == '/run/jdmc-core' and v['read_only'] for v in services[name]['volumes'])
+    hosts = services[name]['extra_hosts']
+    for alias in ('host.docker.internal', 'jdmc.host.internal'):
+        assert hosts.count(alias + '=host-gateway') == 1, (name, hosts)
 PYTEST
 )
 printf 'PASS: EE Web is the only service publishing host port 8080 with JDMC enabled\n'
