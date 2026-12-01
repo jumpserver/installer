@@ -6,7 +6,7 @@
 
 ## 啟動與 Core 通訊
 
-安裝器在 Core 資料庫遷移前啟動 JDMC。Core 尚未啟動或回呼憑證尚未就緒時，主機 root 仍可透過 PAM 登入。Core 透過 JDMC 的 HTTPS 管理連接埠（預設 `9898`）回呼，驗證伺服器憑證並使用 Bearer Token 認證。JDMC 使用本機節點金鑰簽署請求，透過 `http://core.host.internal:8080` 呼叫 Core。安裝器將 Core 發布至主機的 `127.0.0.1:8080`。
+安裝器在 Core 資料庫遷移前啟動 JDMC。Core 尚未啟動或回呼憑證尚未就緒時，主機 root 仍可透過 PAM 登入。Core 透過 JDMC 的 HTTPS 管理連接埠（預設 `9898`）回呼，驗證伺服器憑證並使用 Bearer Token 認證。JDMC 使用本機節點金鑰簽署請求。每次建立連線時，JDMC 透過本機 Docker 通訊端查詢 `jms_core` 在 `jms_net` 上的目前位址，直接連線至容器的 `8080` 連接埠。
 
 節點名稱、金鑰和回呼設定位於唯讀掛載目錄，供 JDMC 和執行 Core 程式碼的容器使用。輪替金鑰時保留 `node-name`，以 root 擁有、權限為 `0400` 的檔案原子替換 `config/core/enrollment-secret`。變更 `JDMC_WEB_ADDR` 後執行 `./jmsctl.sh start jdmc` 更新回呼連接埠。主備兩個節點各自使用本機身分和本機 Core。
 

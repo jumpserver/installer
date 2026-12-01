@@ -273,12 +273,9 @@ function get_docker_compose_cmd_line() {
   for service in ${services}; do
     cmd+=" -f compose/${service}.yml"
   done
-  if is_jdmc_enabled; then
-    if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/core.jdmc-port.yml"; fi
-    if [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
-      if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/jdmc.yml"; fi
-      if [[ " ${services} " == *" celery "* ]]; then cmd+=" -f compose/jdmc-celery.yml"; fi
-    fi
+  if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
+    if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/jdmc.yml"; fi
+    if [[ " ${services} " == *" celery "* ]]; then cmd+=" -f compose/jdmc-celery.yml"; fi
   fi
 
   if [[ "${ignore_db}" != "ignore_db" ]]; then

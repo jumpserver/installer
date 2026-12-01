@@ -6,7 +6,7 @@
 
 ## 启动与 Core 通信
 
-安装器在 Core 数据库迁移前启动 JDMC。Core 未启动或回调证书未就绪时，宿主 root 仍可通过 PAM 登录。Core 通过 JDMC 的 HTTPS 管理端口（默认 `9898`）回调，校验服务端证书并使用 Bearer Token 认证。JDMC 使用本机节点密钥签名，通过 `http://core.host.internal:8080` 调用 Core。安装器将 Core 发布到宿主 `127.0.0.1:8080`。
+安装器在 Core 数据库迁移前启动 JDMC。Core 未启动或回调证书未就绪时，宿主 root 仍可通过 PAM 登录。Core 通过 JDMC 的 HTTPS 管理端口（默认 `9898`）回调，校验服务端证书并使用 Bearer Token 认证。JDMC 使用本机节点密钥签名。每次建立连接时，JDMC 通过本机 Docker 套接字查询 `jms_core` 在 `jms_net` 上的当前地址，直连容器的 `8080` 端口。
 
 节点名、密钥和回调配置只读挂载到 JDMC 和运行 Core 代码的容器。轮换密钥时保留 `node-name`，用 root 持有、权限为 `0400` 的文件原子替换 `config/core/enrollment-secret`。修改 `JDMC_WEB_ADDR` 后执行 `./jmsctl.sh start jdmc` 更新回调端口。主备两台节点各自使用本机身份和本机 Core。
 

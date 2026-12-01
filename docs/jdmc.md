@@ -6,7 +6,7 @@ On enterprise nodes with `USE_XPACK=1`, the installer extracts the Compose files
 
 ## Startup and Core connectivity
 
-The installer starts JDMC before the Core database migration. The host root account can sign in through PAM while Core is offline or its callback certificate is unavailable. Core calls JDMC over HTTPS on the management port (default `9898`), verifying the certificate and authenticating with a Bearer token. In the other direction, JDMC signs requests with the local node key and connects to `http://core.host.internal:8080`. The installer publishes Core at `127.0.0.1:8080`.
+The installer starts JDMC before the Core database migration. The host root account can sign in through PAM while Core is offline or its callback certificate is unavailable. Core calls JDMC over HTTPS on the management port (default `9898`), verifying the certificate and authenticating with a Bearer token. In the other direction, JDMC signs requests with the local node key and, for each connection, looks up the current `jms_core` address on `jms_net` through the local Docker socket. It connects directly to container port `8080`.
 
 The node name, secret and callback configuration are mounted read-only into JDMC and the Core processes. To rotate the key, keep `node-name` and atomically replace `config/core/enrollment-secret` with a root-owned file of mode `0400`. After changing `JDMC_WEB_ADDR`, run `./jmsctl.sh start jdmc` to publish the callback port. Each HA node uses its own identity and local Core.
 
