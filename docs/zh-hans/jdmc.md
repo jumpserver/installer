@@ -20,6 +20,12 @@
 
 旧配置、许可证、SFTP 凭据、备份计划和历史记录保存在备份中，按需恢复或重新配置。从 V4 升级后需导入 V5 许可证。自定义日志和录像目录可分别用 `JDMC_HOST_BACKUP_LOG_DIRS` 和 `JDMC_HOST_BACKUP_REPLAY_DIRS` 指定，多个绝对路径用逗号分隔。
 
+### 修复旧版安装器权限
+
+如果 JDMC 提示安装器允许组写入，先用发布方提供的 SHA-256 校验原版本安装包。用 root 在空目录中设置 `umask 022`，再用 GNU tar 的 `--no-same-owner --no-same-permissions` 解压。逐项比对安装目录与原包中 `jmsctl.sh`、`static.env`、`scripts/`、`compose/` 和 `config_init/` 的名称、类型和内容。已安装的 `.env` 和 `compose/.env` 应指向 `/opt/jumpserver/config/config.txt`。
+
+若差异仅为 root:root 持有的旧版 `0664` 或 `0775` 权限，在维护窗口对已验证的普通文件和目录执行 `chmod g-w`。若安装器顶层目录也受影响，一并收紧；跳过软链接。权限变更立即反映在 JDMC 的只读挂载中，可在 JDMC 中运行状态和版本任务验证结果。若所有者、内容或文件类型存在差异，请先核实原因，再从已校验的介质恢复。
+
 ## 服务准备
 
 组件的目录、权限和密钥初始化统一由安装器负责：
