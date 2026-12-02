@@ -63,8 +63,8 @@ VERSION=vX.Y.Z
 curl -fLO "https://github.com/jumpserver/installer/releases/download/${VERSION}/jumpserver-installer-${VERSION}.tar.gz"
 curl -fLO "https://github.com/jumpserver/installer/releases/download/${VERSION}/jumpserver-installer-${VERSION}.tar.gz.sha256"
 sha256sum -c "jumpserver-installer-${VERSION}.tar.gz.sha256"
-tar -xzf "jumpserver-installer-${VERSION}.tar.gz"
-cd "jumpserver-installer-${VERSION}"
+sudo sh -c 'umask 022; tar --no-same-owner --no-same-permissions -xzf "$1" -C /opt' sh "jumpserver-installer-${VERSION}.tar.gz"
+cd "/opt/jumpserver-installer-${VERSION}"
 
 sudo ./jmsctl.sh install
 sudo ./jmsctl.sh start
@@ -82,9 +82,9 @@ After `start`, open `http://<host>/`, or the HTTPS URL when TLS is configured. T
 ### Install from source
 
 ```bash
-git clone https://github.com/jumpserver/installer.git
-cd installer
-git checkout <tag>
+VERSION=vX.Y.Z
+sudo sh -c 'umask 022; git clone --branch "$1" --depth 1 https://github.com/jumpserver/installer.git "$2"' sh "$VERSION" "/opt/jumpserver-installer-${VERSION}"
+cd "/opt/jumpserver-installer-${VERSION}"
 
 sudo ./jmsctl.sh install
 sudo ./jmsctl.sh start

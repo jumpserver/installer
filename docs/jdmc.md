@@ -20,6 +20,12 @@ Existing container installations reuse their verified persistent mounts and node
 
 Restore or reconfigure legacy settings, licenses, SFTP credentials, backup schedules and history as needed. Import a V5 license after upgrading from V4. Specify custom log and replay directories with `JDMC_HOST_BACKUP_LOG_DIRS` and `JDMC_HOST_BACKUP_REPLAY_DIRS` as comma-separated absolute paths.
 
+### Recover legacy installer permissions
+
+If JDMC reports a group-writable installer input, check the original release archive against its published SHA-256. Extract the same release as root into an empty directory with `umask 022` and GNU tar's `--no-same-owner --no-same-permissions`. Compare the names, types and contents of `jmsctl.sh`, `static.env`, `scripts/`, `compose/` and `config_init/` with the installed tree. Both installed environment links (`.env` and `compose/.env`) must point to `/opt/jumpserver/config/config.txt`.
+
+For a root-owned installation where the only differences are legacy root:root modes `0664` or `0775`, remove the group-write bit (`chmod g-w`) from the verified regular files and directories during a maintenance window. Include the installer directory itself if affected. Skip symbolic links. A mode-only repair takes effect immediately on JDMC's read-only bind mount. Run the status and version tasks from JDMC to verify. If ownership, contents or file types differ, investigate and restore the affected inputs from the verified release.
+
 ## Service preparation
 
 Directories, permissions, and key initialization for all components are owned by the installer:
