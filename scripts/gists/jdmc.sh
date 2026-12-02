@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# JDMC_CONTAINER_DEPLOY_V1
+# The Enterprise JDMC artifact contains a native systemd service under /dist.
 
 JDMC_SERVICE_NAME=${JDMC_SERVICE_NAME:-jdmc.service}
 JDMC_INSTALL_DIR=${JDMC_INSTALL_DIR:-/opt/jdmc}
@@ -29,7 +29,7 @@ function can_manage_existing_jdmc() {
   is_jdmc_enabled || [[ "${VERSION:-}" == *-ee && ! -f "${CONFIG_FILE}" ]]
 }
 
-function get_container_jdmc_image_override() {
+function get_jdmc_image_override() {
   local image
   image=$(get_config_or_env JDMC_IMAGE)
   if [[ -n "$image" ]] && is_jdmc_enabled; then
@@ -39,11 +39,12 @@ function get_container_jdmc_image_override() {
 
 function get_jdmc_image() {
   local image
-  image=$(get_container_jdmc_image_override)
+  image=$(get_jdmc_image_override)
   printf '%s\n' "${image:-$(get_image_namespace)/jdmc:${VERSION}}"
 }
 
 function cleanup_jdmc_legacy_switches() {
+  remove_config JDMC_SOCK_PATH || return 1
   remove_config KOTL_ENABLED
   remove_config JDMC_HOST_ENABLED
   remove_config JDMC_ENABLED
@@ -81,23 +82,195 @@ function get_legacy_kotl_data_dir() {
   echo "$(get_jdmc_storage_root)/kotl"
 }
 
-# Container HA stores its handoff in management/ha. These markers belong to
-# the host services and must be retired with the installer that created them.
-function check_jdmc_deployment() {
-  [[ "${VERSION:-}" == *-ee || "${1:-}" == *-ee ]] || is_jdmc_enabled || return 0
-  local root marker
-  if [[ "${HA_MODE:-0}" == 1 || "$(get_config HA_MODE)" == 1 ]]; then
-    log_error "Legacy host HA (HA_MODE=1) requires retirement with the original installer and a fresh installation."
+# Distribution package hooks may start keepalived.service. JDMC owns a private
+# instance, so protect a fresh unit during installation and leave it disabled.
+function install_jdmc_keepalived() (
+  local unit=keepalived.service state enabled
+  state=$(systemctl show --property=LoadState --value "$unit") || {
+    [[ "$state" == not-found ]] || return 1
+  }
+  enabled=$(systemctl is-enabled "$unit" 2>/dev/null) || :
+  if [[ -e /etc/keepalived/keepalived.conf || -L /etc/keepalived/keepalived.conf ||
+        "$state" != not-found || "$enabled" == enabled* ]]; then
+    log_warn "Found an existing Keepalived configuration or unit. Leaving it under host administrator control."
     return 1
   fi
-  root=$(get_jdmc_storage_root) || return 1
-  for marker in "$root"/{jdmc,kotl}/ha/{installed,rollback-terminal.json,standalone-prepare,standalone,retired-safe}; do
-    if jdmc_path_exists "$marker"; then
-      log_error "Legacy host HA detected at $marker. Retire it with the original installer, then reinstall."
+
+  local mask="/run/systemd/system/$unit"
+  # Create our own runtime mask exclusively. Existing administrator masks stay in place.
+  ln -sT /dev/null "$mask" || return 1
+  local mask_id
+  mask_id=$(stat -c '%d:%i' "$mask") || return 1
+  finish_keepalived_install() {
+    local result=$? current
+    if [[ $(stat -c '%d:%i' "$mask" 2>/dev/null) != "$mask_id" || $(readlink "$mask") != /dev/null ]]; then
+      log_warn "The Keepalived unit mask changed during package installation; inspect $unit on this host."
+      exit 1
+    fi
+    rm -- "$mask" && systemctl daemon-reload || exit 1
+    current=$(systemctl is-enabled "$unit" 2>/dev/null) || :
+    case "$current" in
+      enabled|enabled-runtime) systemctl disable "$unit" || exit 1 ;;
+    esac
+    exit "$result"
+  }
+  trap finish_keepalived_install EXIT
+  systemctl daemon-reload || return 1
+  [[ $(systemctl show --property=LoadState --value "$unit") == masked ]] || return 1
+  "$@" keepalived
+)
+
+function install_jdmc_ha_dependencies() (
+  local tool ip_package=iproute2 ping_package=iputils need_keepalived=false failed=0
+  local -a missing=() packages=() install_cmd=()
+  for tool in keepalived ip ping; do
+    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+  done
+  (( ${#missing[@]} )) || return 0
+
+  echo "Installing missing JDMC HA host commands: ${missing[*]}"
+  # deploy_jdmc uses 077 for private staging; system package hooks need normal permissions.
+  umask 022
+  if command -v apt-get >/dev/null 2>&1; then
+    ping_package=iputils-ping
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -q update || log_warn "APT index refresh failed. Trying the available package lists."
+    install_cmd=(apt-get -q -o DPkg::Lock::Timeout=60 install -y --no-install-recommends)
+  elif command -v dnf >/dev/null 2>&1; then
+    install_cmd=(dnf -y install)
+    ip_package=iproute
+  elif command -v yum >/dev/null 2>&1; then
+    install_cmd=(yum -y install)
+    ip_package=iproute
+  elif command -v zypper >/dev/null 2>&1; then
+    install_cmd=(zypper --non-interactive install)
+  else
+    log_warn "No supported package manager found for JDMC HA host commands: ${missing[*]}"
+    return 1
+  fi
+
+  for tool in "${missing[@]}"; do
+    case "$tool" in
+      ip) packages+=("$ip_package") ;;
+      ping) packages+=("$ping_package") ;;
+      keepalived) need_keepalived=true ;;
+    esac
+  done
+  if (( ${#packages[@]} )); then "${install_cmd[@]}" "${packages[@]}" || failed=1; fi
+  if [[ "$need_keepalived" == true ]] && ! command -v keepalived >/dev/null 2>&1; then
+    install_jdmc_keepalived "${install_cmd[@]}" || failed=1
+  fi
+  for tool in "${missing[@]}"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      log_warn "JDMC HA host command is missing: $tool"
+      failed=1
+    fi
+  done
+  return "$failed"
+)
+
+function check_jdmc_runtime() {
+  if ! command -v systemctl &>/dev/null; then
+    log_error "JDMC requires systemd, but systemctl was not found"
+    return 1
+  fi
+}
+
+# A completed legacy uninstall may leave a terminal receipt. Older cfgcli
+# releases predate the read-only state check, so recognize their published receipt.
+function jdmc_retirement_complete() {
+  local dir=$1 file
+  for file in "$dir"/{postgresql-original-config.json,sync-last-success.json,jumpserver-config.before-activate,writer-containers.generation,writer-containers.expected,writer-containers.originally-running,writer-containers.restart-policies,writer-containers.stopped} /run/jdmc-ha/startup-source-reservation.json; do
+    jdmc_path_exists "$file" && return 1
+  done
+  [[ -d "$dir" && ! -L "$dir" && $(stat -c %u "$dir") == 0 ]] || return 1
+  for file in "$dir/standalone" "$dir/state.json"; do
+    [[ -f "$file" && ! -L "$file" && $(stat -c '%u:%a:%h' "$file") == 0:600:1 ]] || return 1
+  done
+  [[ $(stat -c %s "$dir/standalone") -le 4096 && $(stat -c %s "$dir/state.json") -le 65536 ]] || return 1
+  jq -e 'def ipv4: (type == "string") and (split(".") | length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and (tonumber <= 255)));
+    (keys == ["cleanup_phase","generation","local_ip","peer_ip","restored_at","state","version"]) and
+    (.local_ip | ipv4) and (.peer_ip | ipv4) and .version == 1 and .state == "STANDALONE" and .cleanup_phase == "runtime-finalized" and
+    (.generation | test("^[0-9a-fA-F-]{36}$")) and (.restored_at | length >= 10) and
+    (.local_ip != .peer_ip)' "$dir/standalone" >/dev/null &&
+    jq -e '.state == "STANDALONE" and (.updated_at | type == "string" and length > 0)' "$dir/state.json" >/dev/null
+}
+
+function check_jdmc_legacy_ha() {
+  local state=$1 dir unit marker cfg config_path cli="$JDMC_INSTALL_DIR/current/bin/cfgcli" has_probe=false
+  local -a state_dirs=("$state/ha" "$(get_legacy_kotl_data_dir)/ha")
+  if [[ -x "$cli" ]] && "$cli" help 2>&1 | grep -Fq 'check previous-ha'; then
+    has_probe=true
+    for cfg in "$state/jdmc.yaml" "$JDMC_INSTALL_DIR/jdmc.yaml" "$JDMC_LEGACY_INSTALL_DIR/kotl.yaml"; do
+      [[ -f "$cfg" ]] || continue
+      config_path=$("$cli" get ha-config-path <"$cfg") || return 1
+      [[ -n "$config_path" ]] || continue
+      if [[ "$config_path" != /* ]]; then
+        case "$cfg" in
+          */kotl.yaml) config_path="$JDMC_LEGACY_INSTALL_DIR/$config_path" ;;
+          *) config_path="$JDMC_INSTALL_DIR/$config_path" ;;
+        esac
+      fi
+      state_dirs+=("$(dirname -- "$config_path")")
+    done
+  fi
+  for dir in "${state_dirs[@]}"; do
+    jdmc_path_exists "$dir" || continue
+    if [[ "$has_probe" == true ]]; then
+      "$cli" check previous-ha "$dir" || return 1
+      continue
+    fi
+    for marker in installed activated generation activation.in-progress startup-fence lifecycle/install-backup maintenance.json redeploy.json retired-safe standalone-prepare standalone-recovery.json rollback-terminal.json filesync-initial-pull.json standby-database-staging.json promotion-continuation.json activation-sync-terminal.json rejoin-terminal.json filesync-rejoin-pull.json postgresql-rebuild.json mysql-rebuild.json mysql-reinitialize.json peer-retirement-maintenance.json postgresql-retirement-sync.json postgresql-sync-recovery-intent.json filesync-recovery-intent.json; do
+      if jdmc_path_exists "$dir/$marker"; then
+        log_error "The previous JDMC HA deployment still controls this node ($marker). Retire it using the installed release."
+        return 1
+      fi
+    done
+    if jdmc_path_exists "$dir/standalone" && ! jdmc_retirement_complete "$dir"; then
+      log_error "The previous JDMC HA deployment has an unfinished standalone transition at $dir."
       return 1
     fi
   done
-  return 0
+  local -a dirs
+  IFS=: read -r -a dirs <<< "$JDMC_SYSTEMD_DIRS"
+  for dir in "${dirs[@]}"; do
+    for unit in "$dir"/{jdmc,kotl}-ha-*.{service,timer} "$dir"/*.service.d/{jdmc,kotl}-ha*.conf; do
+      if jdmc_path_exists "$unit"; then
+        log_error "Legacy HA integration is present ($unit). Retire it before replacing or removing JDMC."
+        return 1
+      fi
+    done
+  done
+}
+
+# Called before package replacement or removal; just saving a config owns no VIP.
+function check_jdmc_ha_transition() {
+  local state marker
+  state=$(get_current_jdmc_data_dir) || return 1
+  check_jdmc_legacy_ha "$state" || return 1
+  if [[ "$(get_config_or_env HA_MODE 0)" == 1 ]]; then
+    log_error "This deployment has HA_MODE=1. Complete its existing HA transition before replacing or removing JDMC."
+    return 1
+  fi
+  for marker in handoff.json vrrp-enabled.json handoff-promoting.json handoff-follower.json redis-config-commit.json; do
+    if jdmc_path_exists "$state/ha/$marker"; then
+      log_error "JDMC HA still controls this node ($marker). Finish its handoff or leave the election before changing the deployment."
+      return 1
+    fi
+  done
+}
+
+# The Go controller holds this lock exclusively when publishing a new independent
+# writer intent. Keep the shared descriptor open through the business operation.
+function reserve_jdmc_writers() {
+  local dir=/run/jdmc-ha lock=/run/jdmc-ha/writers.lock
+  [[ -d "$dir" ]] || install -d -m 0700 "$dir" || return 1
+  [[ ! -L "$dir" && $(stat -c '%u:%a' "$dir") == 0:700 ]] || return 1
+  if jdmc_path_exists "$lock"; then
+    [[ -f "$lock" && ! -L "$lock" && $(stat -c '%u:%h' "$lock") == 0:1 ]] || return 1
+  fi
+  exec {jdmc_writer_fd}>>"$lock" || return 1
+  flock -sn "$jdmc_writer_fd" || { log_error "JDMC is changing application write ownership. Retry when the handoff finishes."; return 1; }
 }
 
 function jdmc_managed_host_file() {
@@ -135,20 +308,6 @@ function remove_container_jdmc_integration() {
     rm -- "$profile" || return 1
   fi
   if jdmc_managed_host_file "$rule"; then rm -- "$rule" || return 1; fi
-}
-
-function prepare_jdmc_uninstall() {
-  local node existing=''
-  node=$(jdmc_installer_dir) || return 1
-  # A first failed start can leave only releases. A VOLUME_DIR change can leave
-  # only the container, whose ownership the down action checks before removal.
-  if [[ ! -d "$node/releases" ]] && command -v docker >/dev/null; then
-    existing=$(docker ps -aq --filter label=com.docker.compose.project=jdmc --filter label=com.docker.compose.service=jdmc) || return 1
-  fi
-  if [[ -d "$node/releases" || -n "$existing" ]]; then
-    jdmc_uninstall_ready || return 1
-    container_jdmc_action down || return 1
-  fi
 }
 
 function remove_jdmc_main_service_unit() {
@@ -189,42 +348,46 @@ function cleanup_jdmc_host_integration() {
   return "${failed}"
 }
 
-function jdmc_installer_dir() { printf '%s/.installer\n' "$(get_current_jdmc_data_dir)"; }
-
-# Labels select candidates. Bind mounts identify the installation, including
-# its previous data root when VOLUME_DIR and the installer release both change.
-function jdmc_container_id() {
-  local state=$1 cid management origin release installer
+# Select only the retired runtime for this data root. This also recognizes
+# installations created with the original standalone Compose script.
+function jdmc_previous_container() {
+  local state=$1 cid source
   cid=$(docker ps -aq --filter label=com.docker.compose.project=jdmc --filter label=com.docker.compose.service=jdmc) || return 1
-  [[ "$cid" != *$'\n'* ]] || { log_error "Ambiguous JDMC containers"; return 1; }
   [[ -n "$cid" ]] || return 0
-  management=$(docker inspect -f '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/data/jdmc/management")}}{{.Source}}{{end}}{{end}}' "$cid") || return 1
-  if [[ ! "$management" -ef "$state/management" ]]; then
-    origin=$(docker inspect -f '{{println (index .Config.Labels "com.docker.compose.project.working_dir")}}{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/opt/current/installer")}}{{.Source}}{{end}}{{end}}' "$cid") || return 1
-    release=${origin%%$'\n'*}
-    installer=${origin#*$'\n'}
-    if [[ "$management" != /*/management || "${release%/*}" != "${management%/management}/.installer/releases" ||
-          ! ( "$installer" -ef "$PROJECT_DIR" || "$installer" -ef /opt/current/installer ) ]]; then
-      log_error "Cannot confirm the JDMC container belongs to this installation: $cid"
+  [[ "$cid" != *$'\n'* ]] || { log_error "Multiple JDMC deployments found"; return 1; }
+  local name
+  for name in management state config; do
+    source=$(jdmc_previous_bind "$cid" "/data/jdmc/$name") || return 1
+    [[ "$source" -ef "$state/$name" ]] || {
+      log_error "Existing JDMC $name data is at $source. Restore the matching VOLUME_DIR before switching."
       return 1
-    fi
-  fi
+    }
+  done
   printf '%s\n' "$cid"
 }
 
-function jdmc_mounted_config_root() {
-  local cid source
-  cid=${1-$(jdmc_container_id "$(get_current_jdmc_data_dir)")} || return 1
-  [[ -n "$cid" ]] || return 0
-  source=$(docker inspect -f '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/data/jdmc/config/core")}}{{.Source}}{{end}}{{end}}' "$cid") || return 1
-  case "$source" in
-    /*/config/core) printf '%s\n' "${source%/config/core}" ;;
-    /*/.installer/offline/core) printf '%s\n' "${source%/.installer/offline/core}" ;;
-  esac
+function jdmc_previous_bind() {
+  docker inspect -f "{{range .Mounts}}{{if and (eq .Type \"bind\") (eq .Destination \"$2\")}}{{.Source}}{{end}}{{end}}" "$1"
 }
 
-# Publish each prepared file by rename. Both directory bind mounts and existing
-# credentials survive an interrupted first installation or a repeated prepare.
+function check_jdmc_deployment() {
+  can_manage_existing_jdmc || [[ "${1:-}" == *-ee ]] || return 0
+  local state marker
+  state=$(get_current_jdmc_data_dir) || return 1
+  for marker in data/packages/program-active data/packages/patches/active; do
+    if jdmc_path_exists "$state/management/$marker"; then
+      log_error "Complete the current JDMC package operation before switching this node ($marker)."
+      return 1
+    fi
+  done
+  for marker in handoff.json vrrp-enabled.json handoff-promoting.json handoff-follower.json redis-config-commit.json; do
+    if jdmc_path_exists "$state/management/ha/$marker"; then
+      log_error "The container HA deployment still controls this node ($marker). Retire its election and finish its handoff before switching to the host service."
+      return 1
+    fi
+  done
+}
+
 function jdmc_publish_file() (
   local source=$1 dest=$2 tmp
   [[ -f "$source" && ! -L "$source" && ! -L "$dest" ]] || return 1
@@ -239,22 +402,16 @@ function jdmc_publish_file() (
 
 function jdmc_create_identity() (
   set -eu
-  local core=$1 source=$2 node=$3 pending="$3/.pending-identity" tmp file suffix
+  local core=$1 node=$2 pending="$2/.pending-identity" tmp file suffix
   if [[ ! -d "$pending" ]]; then
     if [[ -s "$core/node-name" && -s "$core/enrollment-secret" ]]; then return 0; fi
     [[ ! -e "$core/node-name" && ! -e "$core/enrollment-secret" ]] || return 1
     umask 077
     tmp=$(mktemp -d "$node/.identity.XXXXXX") || return 1
     trap 'rm -rf -- "$tmp"' EXIT
-    if [[ ! "$source" -ef "$core" ]]; then
-      for file in node-name enrollment-secret; do
-        jdmc_publish_file "$source/$file" "$tmp/$file" || return 1
-      done
-    else
-      openssl rand -hex 32 > "$tmp/enrollment-secret" || return 1
-      suffix=$(openssl rand -hex 12) || return 1
-      printf 'jdmc-%s\n' "$suffix" > "$tmp/node-name" || return 1
-    fi
+    openssl rand -hex 32 > "$tmp/enrollment-secret" || return 1
+    suffix=$(openssl rand -hex 12) || return 1
+    printf 'jdmc-%s\n' "$suffix" > "$tmp/node-name" || return 1
     mv -T -- "$tmp" "$pending" || return 1
   fi
   for file in node-name enrollment-secret; do
@@ -266,7 +423,7 @@ function jdmc_create_identity() (
 # Core authenticates the JDMC listener using this persistent node CA.
 function jdmc_prepare_transport() (
   set -eu
-  local node=$1 core=$2 source=$3 stage file bundle="$1/transport" pending="$1/.pending-transport"
+  local node=$1 core=$2 stage file bundle="$1/transport" pending="$1/.pending-transport"
   umask 077
   for file in "$bundle" "$bundle/callback"; do
     [[ ! -L "$file" ]] || return 1
@@ -279,25 +436,18 @@ function jdmc_prepare_transport() (
     trap 'rm -rf -- "$stage"' EXIT
     cd "$stage" || return 1
     mkdir callback || return 1
-    if [[ ! "$source" -ef "$bundle" ]]; then
-      for file in ca.crt callback/server.crt callback/server.key; do
-        [[ -f "$source/$file" && ! -L "$source/$file" ]] || return 1
-        install -m 0400 -- "$source/$file" "$file" || return 1
-      done
-    else
-      openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
-        -subj '/CN=JumpServer JDMC node CA' -keyout issuer.key -out ca.crt \
-        -config <(printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=ca' '[dn]' '[ca]' \
-          'basicConstraints=critical,CA:TRUE,pathlen:0' 'keyUsage=critical,keyCertSign,cRLSign') \
-        >/dev/null 2>&1 || return 1
-      printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' \
-        'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:jdmc.host.internal' > extensions || return 1
-      openssl req -new -newkey rsa:2048 -nodes -subj '/CN=JDMC callback' \
-        -keyout callback/server.key -out request.csr >/dev/null 2>&1 || return 1
-      openssl x509 -req -sha256 -days 1825 -in request.csr -CA ca.crt -CAkey issuer.key \
-        -CAcreateserial -extfile extensions -out callback/server.crt >/dev/null 2>&1 || return 1
-      rm -f issuer.key ca.srl extensions request.csr || return 1
-    fi
+    openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
+      -subj '/CN=JumpServer JDMC node CA' -keyout issuer.key -out ca.crt \
+      -config <(printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=ca' '[dn]' '[ca]' \
+        'basicConstraints=critical,CA:TRUE,pathlen:0' 'keyUsage=critical,keyCertSign,cRLSign') \
+      >/dev/null 2>&1 || return 1
+    printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' \
+      'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:jdmc.host.internal' > extensions || return 1
+    openssl req -new -newkey rsa:2048 -nodes -subj '/CN=JDMC callback' \
+      -keyout callback/server.key -out request.csr >/dev/null 2>&1 || return 1
+    openssl x509 -req -sha256 -days 1825 -in request.csr -CA ca.crt -CAkey issuer.key \
+      -CAcreateserial -extfile extensions -out callback/server.crt >/dev/null 2>&1 || return 1
+    rm -f issuer.key ca.srl extensions request.csr || return 1
     chmod 0400 ca.crt callback/server.crt callback/server.key || return 1
     cd -- "$node" || return 1
     mv -T "$stage" "$pending" || return 1
@@ -316,8 +466,14 @@ function jdmc_prepare_transport() (
 )
 
 function jdmc_configure_callback() (
-  local directory=$1 addr host port tmp bridge_ip=''
-  addr=$(get_config_or_env JDMC_WEB_ADDR 0.0.0.0:9898)
+  local directory=$1 cid=$2 addr host port tmp bridge_ip=''
+  addr=$(get_config_or_env JDMC_WEB_ADDR)
+  if [[ -z "$addr" && -n "$cid" ]]; then
+    # Standalone Compose deployments may only have recorded this in the container.
+    addr=$(docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "JDMC_WEB_ADDR"}}{{println .}}{{end}}{{end}}' "$cid") || return 1
+    addr=${addr#JDMC_WEB_ADDR=}
+  fi
+  addr=${addr:-0.0.0.0:9898}
   host=${addr%:*}
   port=${addr##*:}
   [[ "$addr" == *:* && "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port > 0 && 10#$port <= 65535 )) || {
@@ -334,7 +490,7 @@ function jdmc_configure_callback() (
       if [[ -n "$bridge_ip" ]]; then
         host=$bridge_ip
       else
-        log_warn "Docker bridge gateway unavailable; host login is available on $addr. Run jmsctl start jdmc after Docker is ready to enable Core callbacks."
+        log_warn "Docker bridge gateway unavailable; host login is available on $addr. Run jmsctl restart jdmc after Docker is ready to enable Core callbacks."
       fi
       ;;
     *)
@@ -350,13 +506,74 @@ function jdmc_configure_callback() (
     trap 'rm -f -- "$tmp"' EXIT
     printf '%s\n' "$port" > "$tmp" && chmod 0400 "$tmp" && mv -fT -- "$tmp" "$directory/port" || return 1
   fi
-  set_config JDMC_CALLBACK_HOST "$host" && set_config JDMC_CALLBACK_BRIDGE_IP "$bridge_ip"
+  set_config JDMC_WEB_ADDR "$addr" && set_config JDMC_CALLBACK_HOST "$host" && set_config JDMC_CALLBACK_BRIDGE_IP "$bridge_ip"
 )
 
-function configure_container_jdmc() (
+# A standalone Compose deployment could bind its registration directory and
+# callback keys independently. Verify those actual files before reusing them.
+function jdmc_adopt_mounted_identity() {
+  local cid=$1 node=$2 core=$3 registration tls dir file source public_key cert_key
+  registration=$(jdmc_previous_bind "$cid" /data/jdmc/config/core) || return 1
+  tls=$(jdmc_previous_bind "$cid" /run/jdmc/tls) || return 1
+  if [[ "$registration" == "$core" && "$tls" == "$node/transport/callback" ]]; then return 0; fi
+  # The old installer used these empty mounts for an unregistered PAM-only node.
+  if [[ "$registration" == "$node/offline/core" && "$tls" == "$node/offline/tls" &&
+        -d "$registration" && -d "$tls" && -z "$(ls -A -- "$registration")" && -z "$(ls -A -- "$tls")" ]]; then return 0; fi
+
+  log_warn "Checking existing JDMC registration at $registration and TLS credentials at $tls"
+  for dir in "$registration" "$tls"; do
+    [[ "$dir" == /* && "$dir" != / && "$(realpath -e -- "$dir")" == "$dir" ]] || return 1
+    while [[ "$dir" != / ]]; do
+      [[ "$(find "$dir" -maxdepth 0 -type d -uid 0 ! -perm /022 -print)" == "$dir" ]] || return 1
+      dir=$(dirname -- "$dir")
+    done
+  done
+  for source in "$registration"/{node-name,enrollment-secret,callback-ca.crt} "$tls"/{server.crt,server.key}; do
+    [[ -s "$source" && "$(find "$source" -maxdepth 0 -type f -uid 0 -links 1 ! -perm /022 -print)" == "$source" ]] || return 1
+  done
+  [[ "$(< "$registration/node-name")" =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || return 1
+  openssl verify -purpose sslserver -verify_hostname jdmc.host.internal -CAfile "$registration/callback-ca.crt" "$tls/server.crt" >/dev/null || return 1
+  public_key=$(openssl pkey -in "$tls/server.key" -passin pass: -pubout) || return 1
+  cert_key=$(openssl x509 -in "$tls/server.crt" -pubkey -noout) || return 1
+  [[ "$public_key" == "$cert_key" ]] || return 1
+
+  for dir in "$node/transport" "$node/transport/callback"; do
+    [[ ! -L "$dir" ]] || return 1
+    if [[ ! -e "$dir" ]]; then install -d -m 0700 "$dir" || return 1; fi
+    [[ "$(find "$dir" -maxdepth 0 -type d -uid 0 ! -perm /022 -print)" == "$dir" ]] || return 1
+  done
+  for file in node-name enrollment-secret callback-ca.crt; do
+    jdmc_publish_file "$registration/$file" "$core/$file" || return 1
+  done
+  jdmc_publish_file "$registration/callback-ca.crt" "$node/transport/ca.crt" || return 1
+  for file in server.crt server.key; do
+    jdmc_publish_file "$tls/$file" "$node/transport/callback/$file" || return 1
+  done
+}
+
+function configure_jdmc() (
   set -e
-  local state node core source_root dir
+  local state node core dir legacy parent lock cid
   state=$(get_current_jdmc_data_dir) || return 1
+  cid=${1-$(jdmc_previous_container "$state")} || return 1
+  legacy=$(get_legacy_kotl_data_dir) || return 1
+  if ! jdmc_path_exists "$state" && jdmc_path_exists "$legacy"; then
+    # The package moves the entire KOTL directory. Provision inside it so the
+    # first JDMC start has its identity and the move destination stays absent.
+    parent=$(dirname -- "$legacy")
+    [[ "$(realpath -e -- "$parent")" == "$parent" &&
+       "$(find "$parent" -maxdepth 0 -type d -uid 0 ! -perm /022 -print)" == "$parent" ]] || return 1
+    lock="$parent/.kotl-to-jdmc-migration.lock"
+    if jdmc_path_exists "$lock"; then
+      [[ "$(find "$lock" -maxdepth 0 -type f -uid 0 -links 1 ! -perm /022 -print)" == "$lock" ]] || return 1
+    fi
+    exec 7>>"$lock" || return 1
+    flock -w 30 7 || return 1
+    if ! jdmc_path_exists "$state"; then
+      [[ -d "$legacy" && ! -L "$legacy" ]] || return 1
+      state="$legacy"
+    fi
+  fi
   node="$state/.installer"
   core="$state/config/core"
   for dir in "$state" "$node" "$state/config" "$core"; do
@@ -370,434 +587,140 @@ function configure_container_jdmc() (
   chmod 0700 "$node" "$core" || return 1
   exec 9>"$node/.identity.lock"
   flock -x 9 || return 1
-  source_root=$state
-  if [[ ! -s "$core/enrollment-secret" || ! -s "$node/transport/ca.crt" ]]; then
-    source_root=$(jdmc_mounted_config_root "$@") || return 1
-    source_root=${source_root:-$state}
-    if [[ "$source_root" != "$state" ]]; then
-      for dir in "$source_root/config/core" "$source_root/.installer"; do
-        [[ "$(readlink -e -- "$dir")" == "$dir" && "$(stat -c '%u:%a' "$dir")" == 0:700 ]] || return 1
-      done
-    fi
+  if [[ -n "$cid" ]] && ! jdmc_adopt_mounted_identity "$cid" "$node" "$core"; then
+    log_error "Cannot reuse the registration or TLS bind mounts of JDMC $cid. Check their ownership, certificate and contents against $core and $node/transport/callback."
+    return 1
   fi
-  jdmc_create_identity "$core" "$source_root/config/core" "$node" || return 1
+  jdmc_create_identity "$core" "$node" || return 1
   [[ -f "$core/node-name" && ! -L "$core/node-name" && "$(< "$core/node-name")" =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || return 1
   [[ -s "$core/enrollment-secret" && "$(find "$core/enrollment-secret" -maxdepth 0 -type f -uid 0 -print)" == "$core/enrollment-secret" ]] || return 1
   chmod 0400 "$core/enrollment-secret" || return 1
-  jdmc_prepare_transport "$node" "$core" "$source_root/.installer/transport" || return 1
-  jdmc_configure_callback "$core" || return 1
+  jdmc_prepare_transport "$node" "$core" || return 1
+  jdmc_configure_callback "$core" "$cid" || return 1
   gen_safe_config >/dev/null
 )
 
-function jdmc_extract_release() (
-  set -eu
-  local image=$1 dir=$2 source=$2 file cid=''
-  [[ ! -L "$dir" ]] || { log_error "Invalid JDMC release directory: $dir"; return 1; }
-  if [[ ! -d "$dir" ]]; then
-    source=$(mktemp -d "${dir}.XXXXXX") || return 1
-    trap 'if [[ -n "$cid" ]]; then docker rm "$cid" >/dev/null || :; fi; rm -rf -- "$source"' EXIT
-    cid=$(docker create --network none --entrypoint /bin/true "$image") || return 1
-    docker cp "$cid:/opt/jdmc/deploy/docker/." "$source/" || return 1
-  fi
-  for file in host-compose.sh compose.yml; do
-    [[ -f "$source/$file" && -s "$source/$file" && ! -L "$source/$file" ]] || {
-      log_error "Missing or invalid JDMC deployment file $file in release $image"
-      return 1
-    }
-  done
-  [[ "$source" == "$dir" ]] || mv -T "$source" "$dir"
-)
-
-function jdmc_compose() (
-  local node=$1 release=$2
-  export JDMC_HOST_BACKUP_DIR="$3"
-  shift 3
-  export JDMC_STATE_DIR
-  JDMC_STATE_DIR=$(get_current_jdmc_data_dir) || return 1
-  export JDMC_IMAGE="sha256:${release##*/}" JDMC_REGISTRATION_DIR="$JDMC_STATE_DIR/config/core"
-  export JDMC_TLS_DIR="$node/transport/callback" JDMC_WEB_ADDR JUMPSERVER_VOLUME_DIR
-  if [[ -n ${JDMC_OFFLINE_IDENTITY:-} ]]; then
-    JDMC_REGISTRATION_DIR="$JDMC_OFFLINE_IDENTITY/core"
-    JDMC_TLS_DIR="$JDMC_OFFLINE_IDENTITY/tls"
-  fi
-  JDMC_WEB_ADDR=$(get_config_or_env JDMC_WEB_ADDR 0.0.0.0:9898)
-  export JDMC_CALLBACK_BRIDGE_IP
-  JDMC_CALLBACK_BRIDGE_IP=$(get_config JDMC_CALLBACK_BRIDGE_IP)
-  JUMPSERVER_VOLUME_DIR=$(get_config_or_env VOLUME_DIR /data/jumpserver)
-  local name
-  for name in JDMC_HOST_DISK_DEVICES JDMC_HOST_DISK_MOUNTPOINTS JDMC_HOST_DISK_SHARED_PARENT JDMC_HOST_LV_MINORS JDMC_DOCKER_SOCK; do
-    export "$name=$(get_config_or_env "$name")"
-  done
-  local record value
-  for name in JDMC_HOST_BACKUP_LOG_DIRS JDMC_HOST_BACKUP_REPLAY_DIRS; do
-    value=$(get_config_or_env "$name") || return 1
-    case "$name" in
-      JDMC_HOST_BACKUP_LOG_DIRS) record="$node/backup-mounts/logs" ;;
-      JDMC_HOST_BACKUP_REPLAY_DIRS) record="$node/backup-mounts/replays" ;;
-    esac
-    if [[ -z "$value" && ${jdmc_backing_up:-0} == 0 ]] && jdmc_path_exists "$record"; then
-      [[ -f "$record" && ! -L "$record" && ! -L "$node/backup-mounts" ]] || {
-        log_error "Invalid JDMC backup mount record: $record"; return 1
-      }
-      value=$(cat -- "$record") || return 1
-    fi
-    export "$name=$value"
-  done
-  if [[ "$1" != config && ! -e "$JDMC_HOST_BACKUP_DIR" ]]; then
-    install -d -m 0700 "$JDMC_HOST_BACKUP_DIR" || return 1
-  fi
-  # Bind the release whose command is running, including during the first upgrade.
-  export JDMC_INSTALLER_SOURCE
-  JDMC_INSTALLER_SOURCE=$(cd -- "$PROJECT_DIR" && pwd -P) || return 1
-  bash "$release/host-compose.sh" --project-name jdmc -f - "$@" <<'YAML'
-services:
-  jdmc:
-    container_name: jms_jdmc
-    pull_policy: never
-    environment:
-      # Keep the deployed edition when JDMC replays installer commands.
-      USE_XPACK: "1"
-    volumes:
-      - type: bind
-        source: ${JDMC_INSTALLER_SOURCE}
-        target: /opt/current/installer
-        read_only: true
-        bind:
-          create_host_path: false
-YAML
-)
-
-function jdmc_bind_mounts() {
-  docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{println .Destination .Source}}{{end}}{{end}}' "$1"
-}
-
-function jdmc_mount_source() {
-  sed -n "s|^/data/jdmc/$1 ||p" <<< "$2"
-}
-
-function jdmc_recorded_backup() {
-  local store="$1/backup-mounts"
-  if [[ -d "$store" && ! -L "$store" && -f "$store/root" && ! -L "$store/root" ]]; then
-    cat -- "$store/root" && return 0
-  fi
-  log_error "Cannot read JDMC backup mount record: $store/root"
-  return 1
-}
-
-# An empty result permits initial deployment or a confirmed move to a new data root.
-# Errors inspecting an existing installation must stop deployment before cutover.
-function jdmc_current_backup() {
-  local node=$1 state=$2 cid=$3 backup mounts previous part source published recorded
-  if [[ -n "$cid" ]]; then
-    mounts=${4-$(jdmc_bind_mounts "$cid")} || return 1
-    previous=$(jdmc_mount_source management "$mounts") || return 1
-    [[ "$previous" == /*/management ]] || return 1
-    previous=${previous%/management}
-    backup=$(jdmc_mount_source backup "$mounts") || return 1
-  elif jdmc_path_exists "$node/release"; then
-    [[ -L "$node/release" ]] || return 1
-    published=$(readlink -e -- "$node/release") || return 1
-    [[ -d "$published" && "${published%/*}" == "$node/releases" && "${published##*/}" =~ ^[a-f0-9]{64}$ ]] || return 1
-    previous=$state
-  else
-    return 0
-  fi
-
-  if [[ -z "$cid" || "$previous" -ef "$state" ]]; then
-    recorded=$(jdmc_recorded_backup "$node") || return 1
-    # Live mounts take precedence after an interrupted backup rebind.
-    if [[ -z "$cid" ]]; then backup=$recorded; fi
-  fi
-  [[ "$backup" == /* && "$backup" != / && "$backup" != *$'\n'* ]] || return 1
-  [[ "$(find "$previous" -maxdepth 0 -type d -uid 0 ! -perm /022 -print)" == "$previous" ]] || return 1
-  for part in config state management backup; do
-    if [[ -n "$cid" ]]; then
-      source=$(jdmc_mount_source "$part" "$mounts") || return 1
-      if [[ "$previous" -ef "$state" && "$part" != backup && "$source" != "$previous/$part" ]]; then
-        log_error "Unexpected JDMC $part mount: $source"; return 1
-      fi
-    elif [[ "$part" == backup ]]; then source=$backup
-    else source="$state/$part"
-    fi
-    [[ "$source" == /* && "$source" != / && -d "$source" && "$(readlink -e -- "$source")" == "$source" ]] || return 1
-  done
-  if [[ "$previous" -ef "$state" ]]; then printf '%s\n' "$backup"; fi
-}
-
-# No published release uses this data root yet. Look for native JDMC/KOTL or
-# populated data directories before deciding to back them up.
-function jdmc_initial_layout() (
-  local state=$1 live=$2 entry
-  [[ "$(readlink -e -- "$state")" == "$state" &&
-     "$(find "$state" -maxdepth 0 -type d -uid 0 ! -perm /022 -print)" == "$state" ]] || return 1
-  cd -- "$state" || return 1
-  if [[ -L .installer/.next-release ]]; then
-    echo resume
-  elif [[ -z "$live" && -d .installer/backup-mounts ]]; then
-    # A first deployment can stop after preparing storage and before Compose up.
-    echo fresh
-  elif [[ -n "$live" || -d ../kotl || -f jdmc.yaml || -f kotl.yaml || -d auth || -d data || -d acheck || -d tls ]] ||
-       jdmc_unit_exists "$JDMC_SERVICE_NAME" || jdmc_unit_exists "$JDMC_LEGACY_SERVICE_NAME"; then
-    echo legacy
-  else
-    entry=$(find . -maxdepth 2 \( -path ./.installer -o -path ./config/core \) -prune -o \
-      \( -path './config/*' -o -path './state/*' -o -path './management/*' -o -path './backup/*' \) -print -quit) || return 1
-    if [[ -n "$entry" ]]; then echo legacy; else echo fresh; fi
-  fi
-)
-
-function jdmc_prepare_storage() {
-  local state=$1 work=$2 store="$1/.installer/backup-mounts" dir
-  for dir in "$state"/{config,state,management,backup}; do
-    if jdmc_path_exists "$dir"; then
-      [[ -d "$dir" && "$(readlink -e -- "$dir")" == "$dir" ]] || {
-        log_error "Invalid JDMC data directory: $dir"; return 1
-      }
-    else
-      mkdir -m 0700 -- "$dir" || return 1
-    fi
-  done
-  if jdmc_path_exists "$store"; then
-    jdmc_recorded_backup "$state/.installer" >/dev/null
-    return
-  fi
-  mkdir -m 0700 "$work/backup-mounts" &&
-    printf '%s\n' "${3:-$state/backup}" > "$work/backup-mounts/root" &&
-    mv -T -- "$work/backup-mounts" "$store"
-}
-
-# Move only entries included in the snapshot, preserving the two live bind
-# directories. Use the same operation in reverse if the cutover is interrupted.
-function jdmc_move_saved_path() {
-  local from=$1 to=$2 snapshot=$3 rel=$4 entry
-  jdmc_path_exists "$from/$rel" || return 0
-  jdmc_path_exists "$snapshot/jdmc/$rel" || return 1
-  if [[ -d "$from/$rel" && ! -L "$from/$rel" ]]; then
-    case "$rel" in
-      config/core|management/data/packages) return 0 ;;
-      config|management|management/data)
-        [[ ! -L "$to/$rel" ]] && mkdir -p -- "$to/$rel" || return 1
-        for entry in "$from/$rel"/*; do
-          jdmc_move_saved_path "$from" "$to" "$snapshot" "$rel/${entry##*/}" || return 1
-        done
-        return 0 ;;
-    esac
-  fi
-  ! jdmc_path_exists "$to/$rel" && mv -T -- "$from/$rel" "$to/$rel"
-}
-
-function jdmc_backup_layout() (
-  local state=$1 work=$2 mounts=$3 node="$1/.installer" legacy="${1%/*}/kotl"
-  local archive path mounted part snapshot previous source
-  local -a parts=(config state management backup .installer/backup-mounts)
-  while read -r _ _ _ _ mounted _; do
-    printf -v mounted '%b' "$mounted"
-    if [[ "$mounted" == "$state/"* && "$mounted" != "$state/backup" ]]; then
-      log_error "Cannot reset a mounted JDMC path: $mounted"
-      return 1
-    fi
-  done < /proc/self/mountinfo
-
-  shopt -s nullglob dotglob
-  archive=$(mktemp -d "$node/migration-backup-$(date -u +%Y%m%d-%H%M%S).XXXXXX") || return 1
-  snapshot="$archive/data"
-  # Free space from an incomplete copy before Compose starts.
-  trap 'if [[ ! -d "$snapshot" ]]; then rm -rf -- "$work/snapshot"; rmdir -- "$archive"; fi' EXIT
-  log_warn "Backing up JDMC data to $snapshot before starting the new release in $state"
-  mkdir -p -m 0700 -- "$work/snapshot/jdmc/.installer" || return 1
-  for path in "$state"/*; do
-    [[ "$path" != "$node" ]] || continue
-    cp -a --reflink=auto -- "$path" "$work/snapshot/jdmc/" || return 1
-  done
-  for part in backup-mounts transport release; do
-    jdmc_path_exists "$node/$part" || continue
-    cp -a -- "$node/$part" "$work/snapshot/jdmc/.installer/" || return 1
-  done
-  if jdmc_path_exists "$legacy"; then
-    cp -a --reflink=auto -- "$legacy" "$work/snapshot/kotl" || return 1
-  fi
-  if [[ -n "$mounts" ]]; then
-    # A VOLUME_DIR change can leave the previous container mounted elsewhere.
-    # Copy its standard data directories and record external stores in place.
-    previous=$(jdmc_mount_source management "$mounts") || return 1
-    [[ "$previous" == /*/management ]] || return 1
-    previous=${previous%/management}
-    for part in config state management backup; do
-      source=$(jdmc_mount_source "$part" "$mounts") || return 1
-      [[ "$source" == /* ]] || return 1
-      printf '%s\t%s\n' "$part" "$source" >> "$work/snapshot/container-mounts" || return 1
-      if [[ "$previous" != "$state" && "$source" == "$previous/$part" && -d "$source" && ! "$source" -ef "$state/$part" ]]; then
-        mkdir -p -m 0700 -- "$work/snapshot/previous-jdmc" || return 1
-        cp -a --reflink=auto -- "$source" "$work/snapshot/previous-jdmc/$part" || return 1
-      fi
-    done
-  fi
-  # Include all bytes before publishing the backup, also on older coreutils.
-  sync && mv -T -- "$work/snapshot" "$snapshot" && sync || return 1
-  log_warn "Legacy JDMC data has been backed up to $snapshot. Restarting JDMC with the standard data paths."
-  mkdir -p -- "$work/retired/.installer" || return 1
-  for part in "${parts[@]}"; do
-    if [[ "$part" == backup ]] && mountpoint -q -- "$state/backup"; then continue; fi
-    if ! jdmc_move_saved_path "$state" "$work/retired" "$snapshot" "$part"; then
-      log_warn "Could not clear $state/$part. Restoring the directories already moved before starting JDMC."
-      for part in "${parts[@]}"; do
-        jdmc_move_saved_path "$work/retired" "$state" "$snapshot" "$part" ||
-          log_warn "Could not fully restore $state/$part. Its backup is in $snapshot/jdmc/$part. Continuing JDMC deployment."
-      done
-      break
-    fi
-  done
-)
-
-# Allow JumpServer installation to continue if the legacy JDMC cutover cannot start.
-JDMC_LEGACY_DEPLOY_FAILED=75
-
-function jdmc_deploy_release() (
-  local node=$1 dir=$2 state=$3 live=$4 backup_override=$5 storage_backup=$6
-  shift 6
-  local id="sha256:${dir##*/}"
-  local work unit volume layout=current mounts='' previous backup jdmc_backing_up=0 deploy_failure=1
-  if [[ "$1" == --bind-mounts ]]; then mounts=$2; shift 2; fi
-  grep -Fq '/data/jdmc/state' "$dir/compose.yml" || { log_error "The selected JDMC image does not declare the required /data/jdmc/state volume"; return 1; }
-  work=$(mktemp -d "$node/.layout-run.XXXXXX") || return 1
-  trap 'rm -rf -- "$work"' EXIT
-  if [[ -z "$storage_backup" ]]; then
-    layout=$(jdmc_initial_layout "$state" "$live") || return 1
-    if [[ -n "$live" ]]; then
-      mounts=${mounts:-$(jdmc_bind_mounts "$live")} || return 1
-      previous=$(jdmc_mount_source management "$mounts") || return 1
-      backup=$(jdmc_mount_source backup "$mounts") || return 1
-      [[ "$previous" == /*/management && "$backup" == /* ]] || return 1
-      [[ "$backup" == "${previous%/management}/backup" ]] || storage_backup=$backup
-    elif [[ "$layout" != legacy ]] && jdmc_path_exists "$node/backup-mounts"; then
-      storage_backup=$(jdmc_recorded_backup "$node") || return 1
-      [[ "$storage_backup" == /* && "$storage_backup" != / && "$storage_backup" != *$'\n'* ]] || return 1
-    fi
-  fi
-  storage_backup=${backup_override:-${storage_backup:-"$state/backup"}}
-  case "$layout" in
-    fresh) jdmc_prepare_storage "$state" "$work" "$storage_backup" || return 1 ;;
-    legacy|resume)
-      jdmc_backing_up=1
-      deploy_failure=$JDMC_LEGACY_DEPLOY_FAILED
-      [[ "$(readlink -e -- "$node")" == "$node" && "$(stat -c '%u:%a' -- "$node")" == 0:700 ]] || return "$deploy_failure"
-      volume=$(get_config_or_env VOLUME_DIR /data/jumpserver) && volume=$(realpath -m -- "$volume") || return "$deploy_failure"
-      case "$volume/" in "$state/"*|"${state%/*}/kotl/"*)
-        log_error "JumpServer data overlaps the JDMC storage: $volume"; return "$deploy_failure" ;;
-      esac
-      if jdmc_path_exists "$state/management/ha/handoff.json"; then
-        log_error "JDMC HA controls this node. Its handoff state must stay active."
-        return "$deploy_failure"
-      fi ;;
-  esac
-  # Validate the target on this host while the native service can still serve.
-  jdmc_compose "$node" "$dir" "$storage_backup" config --quiet || return "$deploy_failure"
-  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --entrypoint /opt/jdmc/jdmc "$id" -v >/dev/null || return "$deploy_failure"
-
-  for unit in "$JDMC_SERVICE_NAME" "$JDMC_LEGACY_SERVICE_NAME"; do
-    jdmc_unit_exists "$unit" || continue
-    # The full-package runner must also keep the native unit retired on retry.
-    if [[ -n ${JDMC_UPGRADE_LOG_DIR:-} ]]; then
-      local marker="$JDMC_UPGRADE_LOG_DIR/jdmc-container-cutover"
-      touch -- "$marker" && sync "$marker" "$JDMC_UPGRADE_LOG_DIR" || return 1
-    fi
-    if systemctl is-enabled --quiet "$unit"; then systemctl disable "$unit" || return 1; fi
-    systemctl stop "$unit" || return 1
-  done
-  # Once a release can write to the standard directories, retries must reuse
-  # them, even if the previous backup or the first health check failed.
-  if [[ "$layout" == legacy && -n "$live" ]]; then
-    docker stop "$live" >/dev/null || return "$deploy_failure"
-  fi
-  ln -sfnT "$dir" "$node/.next-release" || return "$deploy_failure"
-  if (( jdmc_backing_up )); then
-    if [[ "$layout" == legacy ]]; then
-      jdmc_backup_layout "$state" "$work" "$mounts" ||
-        log_warn "Could not complete the JDMC directory backup in $state. Keeping existing data and continuing JDMC deployment."
-    fi
-    jdmc_prepare_storage "$state" "$work" "$storage_backup" || return "$deploy_failure"
-  fi
-  jdmc_compose "$node" "$dir" "$storage_backup" "$@" || return "$deploy_failure"
-  local unshare socket
-  unshare="$(get_config_or_env VOLUME_DIR /data/jumpserver)/core/data/unshare"
-  for socket in "$unshare"/jdmc.sock{,.*} "$unshare"/kotl.sock{,.*}; do
-    [[ ! -S "$socket" || -L "$socket" ]] || rm -- "$socket" || return 1
-  done
-  remove_config JDMC_SOCK_PATH || return 1
-  cleanup_jdmc_legacy_switches || return 1
-  # Only publish backup settings once the replacement is healthy.
-  if [[ "$(< "$node/backup-mounts/root")" != "$storage_backup" ]]; then
-    printf '%s\n' "$storage_backup" > "$work/backup-root" &&
-      mv -fT -- "$work/backup-root" "$node/backup-mounts/root" || return 1
-  fi
-  mv -fT -- "$node/.next-release" "$node/release"
-)
-
-function container_jdmc_action() (
-  set -eo pipefail
-  local operation=$1 node image id dir state live mounts='' storage_backup backup_override
-  local -a up=(up -d --wait)
-  state=$(get_current_jdmc_data_dir) || return 1
-  node="$state/.installer"
-  case "$operation" in
-    ps|logs) ;;
-    deploy|start|restart|stop|down)
-      # Install configuration may have selected a different VOLUME_DIR.
-      if [[ "$operation" == deploy ]]; then check_jdmc_deployment || return 1; fi
-      # The project is host-wide. Keep the lock stable across VOLUME_DIR changes.
-      umask 077
-      exec 8>>/run/jumpserver-jdmc.lock || return 1
-      flock -x 8 || return 1 ;;
-    *) log_error "Unknown JDMC action: $operation"; return 2 ;;
-  esac
-  live=$(jdmc_container_id "$state") || return 1
-  case "$operation" in
-    ps|logs|stop)
-      [[ -n "$live" ]] || return 0
-      case "$operation" in
-        ps) docker ps -a --filter "id=$live" ;;
-        logs) docker logs --tail 100 -f "$live" ;;
-        stop) docker stop "$live" ;;
-      esac
-      return ;;
-    down)
-      if [[ -n "$live" ]]; then docker stop "$live" && docker rm "$live" || return 1; fi
-      remove_container_jdmc_integration
-      return ;;
-  esac
-  if ! configure_container_jdmc "$live"; then
-    # An unhealthy Core identity cannot prevent access to the host recovery UI.
-    # Keep this mount separate so the next successful preparation can atomically
-    # install the real keys without treating an empty directory as an identity.
-    [[ -d "$node" && ! -L "$node" && "$(stat -c '%u:%a' "$node")" == 0:700 ]] || return 1
-    export JDMC_OFFLINE_IDENTITY="$node/offline"
-    install -d -o 0 -g 0 -m 0700 "$JDMC_OFFLINE_IDENTITY" "$JDMC_OFFLINE_IDENTITY"/{tls,core} || return 1
-    log_warn "Core identity unavailable; starting JDMC with host PAM. Restore the node credentials and run jmsctl start jdmc."
-  fi
-  image=$(get_jdmc_image)
-  id=$(docker image inspect --format '{{.Id}}' "$image") || return 1
-  [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
-  dir="$node/releases/${id#sha256:}"
-  install -d -m 0700 "$node/releases" || return 1
-  jdmc_extract_release "$id" "$dir" || return 1
-  backup_override=$(get_config_or_env JDMC_HOST_BACKUP_DIR)
-  [[ "$operation" != restart ]] || up+=(--force-recreate)
-  if [[ -n "$live" ]]; then mounts=$(jdmc_bind_mounts "$live") || return 1; fi
-  storage_backup=$(jdmc_current_backup "$node" "$state" "$live" "$mounts") || {
-    log_error "Cannot verify existing JDMC mounts and backup storage for $state"
-    return 1
+# Disable the old restart policy before stopping the service. Keep bind-mounted
+# data in place and refuse to interrupt an upgrade or an active HA transition.
+function retire_jdmc_container() {
+  local state=$1 cid=$2 backup store active tmp
+  check_jdmc_deployment || return 1
+  jdmc_uninstall_ready || return 1
+  active=$(docker ps -q --filter label=io.jumpserver.jdmc.package-worker) || return 1
+  [[ -z "$active" ]] || { log_error "A JDMC package worker is running"; return 1; }
+  backup=$(jdmc_previous_bind "$cid" /data/jdmc/backup) || return 1
+  [[ "$backup" == /* && "$backup" != / && "$backup" != *$'\n'* && -d "$backup" ]] || {
+    log_error "Cannot identify the JDMC backup directory"; return 1
   }
-  if [[ -n "$live" && -n "$storage_backup" && ! -L "$node/.next-release" &&
-        -L "$node/release" && "$node/release" -ef "$dir" &&
-        ${backup_override:-"$storage_backup"} == "$storage_backup" &&
-        "$(< "$node/backup-mounts/root")" == "$storage_backup" && ( "$operation" == start || "$operation" == restart ) ]]; then
-    jdmc_compose "$node" "$dir" "$storage_backup" "${up[@]}" || return 1
-  else
-    jdmc_deploy_release "$node" "$dir" "$state" "$live" "$backup_override" "$storage_backup" --bind-mounts "$mounts" "${up[@]}" || {
-      local status=$?
-      [[ "$operation" == deploy ]] || return 1
-      return "$status"
+  store="$state/.installer/backup-mounts"
+  if [[ ! -d "$store" ]]; then install -d -m 0700 "$store" || return 1; fi
+  [[ "$(readlink -e -- "$store")" == "$store" && "$(stat -c '%u:%a' -- "$store")" == 0:700 ]] || return 1
+  if jdmc_path_exists "$store/root"; then
+    [[ -f "$store/root" && ! -L "$store/root" && "$(< "$store/root")" -ef "$backup" ]] || {
+      log_error "The JDMC backup mount differs from its recorded location"; return 1
     }
+  else
+    tmp=$(mktemp "$store/.root.XXXXXX") || return 1
+    if ! printf '%s\n' "$backup" > "$tmp" || ! mv -fT -- "$tmp" "$store/root"; then
+      rm -f -- "$tmp"
+      return 1
+    fi
   fi
+  docker update --restart=no "$cid" >/dev/null && docker stop "$cid" >/dev/null || return 1
+  # No new work can start in the retired Web process after this point.
+  check_jdmc_deployment || return 1
+  active=$(docker ps -q --filter label=io.jumpserver.jdmc.package-worker) || return 1
+  [[ -z "$active" ]] && jdmc_uninstall_ready || return 1
+  remove_container_jdmc_integration
+}
+
+# Only retire image payloads produced by the old installer. Node identity,
+# backup storage and previous application data live outside releases/.
+function remove_jdmc_container_releases() {
+  local node=$1 entry releases="$1/releases"
+  for entry in "$node/release" "$node/.next-release"; do
+    if [[ -L "$entry" ]]; then rm -- "$entry" || return 1; fi
+  done
+  jdmc_path_exists "$releases" || return 0
+  [[ "$(realpath -e -- "$releases")" == "$releases" &&
+     "$(find "$releases" -maxdepth 0 -type d -uid 0 ! -perm /022 -print)" == "$releases" ]] || return 1
+  for entry in "$releases"/*; do
+    [[ ${entry##*/} =~ ^[a-f0-9]{64}$ && -d "$entry" && ! -L "$entry" ]] || continue
+    if mountpoint -q -- "$entry"; then log_error "Cannot remove mounted JDMC release $entry"; return 1; fi
+    rm -rf --one-file-system -- "$entry" || return 1
+  done
+  # An administrator may also have placed unrelated files here.
+  rmdir --ignore-fail-on-non-empty -- "$releases"
+}
+
+function deploy_jdmc() (
+  set -eo pipefail
+  is_jdmc_enabled || return 0
+  check_jdmc_runtime || return 1
+  check_jdmc_ha_transition || return 1
+  umask 077
+  exec 8>>/run/jumpserver-jdmc.lock || return 1
+  flock -x 8 || return 1
+  local state cid image staging artifact='' entry
+  state=$(get_current_jdmc_data_dir) || return 1
+  cid=$(jdmc_previous_container "$state") || return 1
+  image=$(get_jdmc_image)
+  staging=$(mktemp -d -t jdmc-installer.XXXXXX) || return 1
+  trap 'if [[ -n "$artifact" ]]; then docker rm "$artifact" >/dev/null || :; fi; rm -rf -- "$staging"' EXIT
+  artifact=$(docker create --network none "$image" /__jdmc_artifact_placeholder__) || return 1
+  docker cp "$artifact:/dist/." "$staging/" || { log_error "$image must contain the JDMC host package in /dist"; return 1; }
+  # Verify the artifact before disturbing the working service.
+  for entry in bin/jdmc bin/cfgcli license/fit2license configs/jdmc.yaml systemd/jdmc.service scripts/install.sh scripts/upgrade.sh scripts/import_host_state.sh scripts/migrate_legacy.sh scripts/host_package.sh; do
+    [[ -s "$staging/$entry" && ! -L "$staging/$entry" ]] || { log_error "Missing JDMC host package file: $entry"; return 1; }
+  done
+  if jdmc_path_exists "$staging/ha"; then log_error "This JDMC package uses the retired HA toolkit."; return 1; fi
+  configure_jdmc "$cid" || return 1
+  if [[ -n "$cid" ]]; then retire_jdmc_container "$state" "$cid" || return 1; fi
+  export JUMPSERVER_VOLUME_DIR
+  JUMPSERVER_VOLUME_DIR=$(get_config_or_env VOLUME_DIR /data/jumpserver) || return 1
+  (cd -- "$staging" && bash scripts/install.sh) || return 1
+  systemctl is-active --quiet "$JDMC_SERVICE_NAME" || return 1
+  if [[ -n "$cid" ]]; then docker rm "$cid" >/dev/null || return 1; fi
+  remove_jdmc_container_releases "$state/.installer" || return 1
+  install_jdmc_ha_dependencies || log_warn "JDMC HA dependencies are incomplete. Check the host package repositories and install the missing commands before enabling HA. Standalone deployment will continue."
+  cleanup_jdmc_legacy_switches
 )
+
+function manage_jdmc_service() {
+  local action=$1
+  case "$action" in
+    start|restart)
+      local state cid
+      state=$(get_current_jdmc_data_dir) || return 1
+      cid=$(jdmc_previous_container "$state") || return 1
+      # Resume standalone Compose migrations even if a prior native unit still exists.
+      if [[ -n "$cid" || -L "$state/.installer/release" || -L "$state/.installer/.next-release" ]] ||
+         ! jdmc_unit_exists "$JDMC_SERVICE_NAME" || [[ ! -x "$JDMC_INSTALL_DIR/jdmc" ]]; then
+        deploy_jdmc
+        return
+      fi
+      configure_jdmc '' || return 1
+      systemctl "$action" "$JDMC_SERVICE_NAME"
+      ;;
+    stop) jdmc_unit_exists "$JDMC_SERVICE_NAME" || return 0; systemctl stop "$JDMC_SERVICE_NAME" ;;
+    status) systemctl status --no-pager "$JDMC_SERVICE_NAME" ;;
+    logs) journalctl -u "$JDMC_SERVICE_NAME" -n 100 -f -o cat ;;
+    *) return 2 ;;
+  esac
+}
+
+function prepare_jdmc_uninstall() {
+  local state cid
+  state=$(get_current_jdmc_data_dir) || return 1
+  reserve_jdmc_writers || return 1
+  # Exclude a new VIP election between this check and stopping the service.
+  exec {jdmc_uninstall_fd}>>/run/jdmc-ha/operation.lock || return 1
+  flock -n "$jdmc_uninstall_fd" || { log_error "Another JDMC operation is running."; return 1; }
+  check_jdmc_ha_transition || return 1
+  if [[ -d "$state/management" ]]; then
+    cid=$(jdmc_previous_container "$state") || return 1
+    if [[ -n "$cid" ]]; then
+      retire_jdmc_container "$state" "$cid" && docker rm "$cid" >/dev/null || return 1
+    fi
+  fi
+}

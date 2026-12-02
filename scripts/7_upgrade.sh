@@ -531,7 +531,7 @@ function db_migrations() {
     if [[ "${confirm}" == "y" ]]; then
       echo
       cd "${PROJECT_DIR}" || exit 1
-      bash ./jmsctl.sh stop || {
+      bash ./jmsctl.sh stop --skip-jdmc || {
         log_error "Failed to stop JumpServer containers before database migration"
         exit 1
       }
@@ -572,7 +572,7 @@ function clean_images() {
 
   namespace=$(get_image_namespace)
   # Keep all tags of the configured JDMC image, including previous-release tags.
-  override=$(get_container_jdmc_image_override)
+  override=$(get_jdmc_image_override)
   if [[ -n "$override" ]]; then
     pinned_tags=$(docker image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$override" 2>/dev/null) || pinned_tags=${override#docker.io/}
   fi
@@ -613,7 +613,7 @@ function upgrade_docker() {
           prepare_docker_bin || return 1
         fi
         cd "${PROJECT_DIR}" || exit 1
-        bash ./jmsctl.sh down || return 1
+        bash ./jmsctl.sh down --skip-jdmc || return 1
         sleep 2s
         echo
         systemctl stop docker || return 1
@@ -654,6 +654,7 @@ function upgrade_compose() {
 
 function main() {
   local installer_version_before_upgrade previous_version target_version jdmc_warning=
+  if can_manage_existing_jdmc; then check_jdmc_ha_transition || exit 1; fi
   check_jdmc_deployment "${target:-}" || exit 1
   trap cleanup_failed_upgrade EXIT
   write_upgrade_recovery_state running || exit 1
@@ -715,9 +716,9 @@ function main() {
   UPGRADE_CONFIG_CHANGED=1
   if is_jdmc_enabled; then
     if ! bash "${BASE_DIR}/3_load_images.sh" "${to_version}" jdmc; then
-      jdmc_warning="JDMC image unavailable. Load the target JDMC image before retrying ./jmsctl.sh start jdmc"
-    elif ! container_jdmc_action deploy; then
-      jdmc_warning="JDMC deployment failed. Inspect the error and retry ./jmsctl.sh start jdmc"
+      jdmc_warning="JDMC image unavailable. Load the target JDMC image and retry the upgrade"
+    elif ! deploy_jdmc; then
+      jdmc_warning="JDMC deployment failed. Inspect the error and retry the upgrade"
     fi
     if [[ -n "$jdmc_warning" ]]; then warn_jdmc_unavailable "$jdmc_warning"; fi
   fi
@@ -726,9 +727,9 @@ function main() {
 
   echo_yellow "\n5. $(gettext 'Update Configuration File')"
   update_config_if_need
-  if is_jdmc_enabled && ! configure_container_jdmc; then
+  if is_jdmc_enabled && ! configure_jdmc; then
     export JDMC_CALLBACK_UNAVAILABLE=1
-    jdmc_warning="JDMC callback setup failed. After repair, run ./jmsctl.sh start jdmc, ./jmsctl.sh start core and ./jmsctl.sh start celery from this installer"
+    jdmc_warning="JDMC callback setup failed. After repair, run ./jmsctl.sh restart jdmc, ./jmsctl.sh start core and ./jmsctl.sh start celery from this installer"
     warn_jdmc_unavailable "$jdmc_warning"
   fi
 

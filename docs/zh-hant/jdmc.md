@@ -2,29 +2,21 @@
 
 [English](../jdmc.md) · [简体中文](../zh-hans/jdmc.md) · [繁體中文](jdmc.md)
 
-設定 `USE_XPACK=1` 的企業版節點使用同版本的 JDMC 執行鏡像。安裝器從鏡像擷取 Compose 檔案，以獨立的 `jdmc` 專案啟動容器。企業版離線安裝包包含此鏡像。社群版略過 JDMC，解除安裝時保留同機的 JDMC 和 KOTL 資料。
+設定 `USE_XPACK=1` 的企業版節點透過主機 systemd 執行 `jdmc.service`。安裝器從對應版本的 JDMC 映像檔擷取 `/dist` 並執行安裝指令碼，企業版離線安裝包包含此映像檔。
+
+安裝及升級時，安裝程式會檢查 `keepalived`、`ip` 和 `ping`，並透過主機的套件管理器補齊缺少的指令。離線節點可使用本機套件來源或預先安裝依賴。安裝程式會保留既有的 Keepalived 設定，新裝的系統服務保持停用。若依賴仍有缺漏，會顯示警告並繼續單機部署。
 
 ## 啟動與 Core 通訊
 
 安裝器在 Core 資料庫遷移前啟動 JDMC。Core 尚未啟動或回呼憑證尚未就緒時，主機 root 仍可透過 PAM 登入。Core 透過 JDMC 的 HTTPS 管理連接埠（預設 `9898`）回呼，驗證伺服器憑證並使用 Bearer Token 認證。JDMC 使用本機節點金鑰簽署請求。每次建立連線時，JDMC 透過本機 Docker 通訊端查詢 `jms_core` 在 `jms_net` 上的目前位址，直接連線至容器的 `8080` 連接埠。
 
-節點名稱、金鑰和回呼設定位於唯讀掛載目錄，供 JDMC 和執行 Core 程式碼的容器使用。輪替金鑰時保留 `node-name`，以 root 擁有、權限為 `0400` 的檔案原子替換 `config/core/enrollment-secret`。變更 `JDMC_WEB_ADDR` 後執行 `./jmsctl.sh start jdmc` 更新回呼連接埠。主備兩個節點各自使用本機身分和本機 Core。
+Core 和 Celery 將 `config/core/` 唯讀掛載到 `/run/jdmc-core/`。JDMC 在主機直接讀取相同的節點身分，回呼憑證和私鑰位於 `.installer/transport/callback/`。升級時沿用本節點的名稱、金鑰和 CA。變更 `JDMC_WEB_ADDR` 後執行 `./jmsctl.sh restart jdmc`，若回呼位址對應有變更，再重建 Core 和 Celery。
 
-透過 `./jmsctl.sh status jdmc` 檢視狀態，`./jmsctl.sh tail jdmc` 檢視日誌。`./jmsctl.sh stop` 停止業務後仍可登入 JDMC。單獨停止管理容器用 `./jmsctl.sh stop jdmc`。主機重新啟動時，Docker 依 `unless-stopped` 策略恢復先前執行的容器。JDMC 使用主機 Docker socket，自訂路徑可透過 `JDMC_DOCKER_SOCK` 設定。
+透過 `./jmsctl.sh start jdmc`、`restart jdmc`、`stop jdmc`、`status jdmc` 和 `tail jdmc` 管理主機服務。整組服務的啟停預設包含 JDMC，傳入 `--skip-jdmc` 可單獨操作業務服務。
 
 ## 資料與升級
 
-主機將 JDMC 資料存放於與 `VOLUME_DIR` 同層的 `jdmc` 目錄中。`config`、`state`、`management`、`backup` 分別掛載到容器的 `/data/jdmc` 下。備份節點身分與 TLS 憑證及金鑰時，一併保存 `config/core/` 和 `.installer/`。既有的獨立備份磁碟繼續在原處使用。
-
-既有容器版沿用可確認的持久化掛載與節點身分。從單機主機版 JDMC 或 v4 KOTL 升級時，安裝器檢查映像檔與 Compose 設定，停用舊服務，將舊資料備份至 `jdmc/.installer/migration-backup-*/data/`，再從標準目錄啟動新版。備份失敗時，安裝器會發出警告，保留原始檔案並繼續啟動 JDMC。備份完成後若清理舊目錄失敗，安裝器會嘗試放回已移走的檔案。還原失敗時會列出警告及備份路徑，隨後繼續啟動。重試會保留新版已寫入的資料。舊主機版主備叢集須先用原版本完成備份與退役，再全新安裝容器主備。
-
-舊設定、授權、SFTP 憑證、備份排程及歷史紀錄會保存在備份中，可依需要還原或重新設定。從 V4 升級後需匯入 V5 授權。自訂日誌及錄影目錄可分別以 `JDMC_HOST_BACKUP_LOG_DIRS` 和 `JDMC_HOST_BACKUP_REPLAY_DIRS` 指定，多個絕對路徑以逗號分隔。
-
-### 修復舊版安裝器權限
-
-若 JDMC 提示安裝器允許群組寫入，先使用發行方提供的 SHA-256 驗證原版本安裝包。以 root 在空目錄中設定 `umask 022`，再用 GNU tar 的 `--no-same-owner --no-same-permissions` 解壓縮。逐項比對安裝目錄與原始安裝包中 `jmsctl.sh`、`static.env`、`scripts/`、`compose/` 和 `config_init/` 的名稱、類型和內容。已安裝的 `.env` 和 `compose/.env` 應指向 `/opt/jumpserver/config/config.txt`。
-
-若差異僅為 root:root 擁有的舊版 `0664` 或 `0775` 權限，在維護時段對已驗證的一般檔案及目錄執行 `chmod g-w`。若安裝器頂層目錄也受影響，請一併收緊，並略過符號連結。權限變更立即反映在 JDMC 的唯讀掛載中，可在 JDMC 中執行狀態與版本工作來驗證結果。若擁有者、內容或檔案類型存在差異，請先核實原因，再從已驗證的媒體復原。
+JDMC 資料位於 `VOLUME_DIR` 同層的 `jdmc` 目錄。既有單機容器版切換時，安裝器先檢查主機安裝包和實際掛載路徑，停止舊容器，待 systemd 啟動主機服務後移除舊容器。獨立備份磁碟沿用原位置。使用容器主備的節點應先完成交接並退出 VIP 選舉。在主機 JDMC 的 HA 頁面管理 VIP 選舉和主備交接。使用舊 HA 指令碼的節點應先透過原版本退出主備，再切換。
 
 ## 服務準備
 
@@ -35,7 +27,7 @@
 ./jmsctl.sh prepare --containers jms_ansible_executor jms_video-worker
 ```
 
-不指定服務時準備所有已啟用服務。`--containers` 必須指定已停止的容器，依容器實際使用的鏡像和執行使用者準備，適用於 JDMC 主備及元件修補後的啟動。此命令不啟動或重建業務容器，不改寫設定或執行資料庫操作。JDMC 在兩端維護升級及拉起應用前呼叫它，繼續負責主備啟停。
+不指定服務時準備所有已啟用服務。`--containers` 必須指定已停止的容器，依容器實際使用的鏡像和執行使用者準備，適用於 JDMC 主備及元件修補後的啟動。此命令不啟動或重建業務容器，不改寫設定或執行資料庫操作。
 
 ## Video Worker
 

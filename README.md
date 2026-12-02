@@ -240,7 +240,7 @@ sudo ./jmsctl.sh load_image
 
 ## Enterprise edition (JDMC)
 
-With `USE_XPACK=1`, the enterprise installer runs JDMC in a separate Compose project. Community packages skip JDMC. See [Enterprise edition: JDMC](docs/jdmc.md) for connectivity, storage, and migration from a host installation.
+With `USE_XPACK=1`, the enterprise installer runs JDMC as a systemd service on the host. Community packages skip JDMC. See [Enterprise edition: JDMC](docs/jdmc.md) for connectivity, storage, and migration to the host service.
 
 ## SSH Ansible executor
 

@@ -136,30 +136,18 @@ function start_or_restart_jumpserver() {
     run_compose_command stop || return 1
   fi
 
-  local current=/opt/current/installer switching_release=false
-  if is_jdmc_enabled; then
-    if [[ ( -e "$current" || -L "$current" ) && ! "$PROJECT_DIR" -ef "$current" ]]; then
-      # Keep the working JDMC online until the new release has started.
-      if ! configure_container_jdmc; then
-        export JDMC_CALLBACK_UNAVAILABLE=1
-        warn_jdmc_unavailable "JDMC callback setup failed. After repair, run ./jmsctl.sh start jdmc, ./jmsctl.sh start core and ./jmsctl.sh start celery"
-      fi
-      switching_release=true
-    else
-      container_jdmc_action start || warn_jdmc_unavailable "JDMC failed to start. Retry ./jmsctl.sh start jdmc"
-    fi
-  fi
+  if is_jdmc_enabled; then manage_jdmc_service start || return 1; fi
   start_applications start || return 1
-  ensure_current_installer_link || return 1
-  if [[ "$switching_release" == true ]]; then
-    container_jdmc_action start || warn_jdmc_unavailable "JDMC failed to start. Retry ./jmsctl.sh start jdmc"
-  fi
+  ensure_current_installer_link
 }
 
 function run_compose_command() {
   local command=$1 compose_cmd services service container
   shift
   compose_cmd=$(get_docker_compose_cmd_line) || return 1
+  if [[ "$skip_jdmc" == false && ( -z "$target" || "$target" == ignore_db ) ]] && is_jdmc_enabled; then
+    case "$command" in stop|down|close) manage_jdmc_service stop || return 1 ;; esac
+  fi
   case "$command" in
     stop|down)
       if [[ "$command" == stop && "$target" == ignore_db ]]; then
@@ -184,7 +172,7 @@ function run_compose_command() {
     status)
       ${compose_cmd} ps
       if [[ "$skip_jdmc" == false ]] && is_jdmc_enabled; then
-        container_jdmc_action ps
+        manage_jdmc_service status
       fi
       ;;
     tail)
@@ -286,23 +274,27 @@ function manage_jdmc() {
     log_error "JDMC is only available in the enterprise edition"
     return 1
   fi
-  container_jdmc_action "$1"
+  manage_jdmc_service "$1"
 }
 
 function check_ha_handoff() {
-  # JDMC_CONTAINER_HANDOFF_V1. A transfer can leave application writers stopped.
-  can_manage_existing_jdmc || return 0
-  jdmc_path_exists "$(get_current_jdmc_data_dir)/management/ha/handoff.json" || return 0
+  # JDMC_HANDOFF_V1. The Go controller owns application writes during independent-data HA.
+  local state
+  state=$(get_current_jdmc_data_dir) || return 1
   case "$action" in
-    status|tail|help|h|-h|--help) return 0 ;;
-    start)
-      if [[ -z "$target" && "$skip_jdmc" == false ]]; then
-        container_jdmc_action start || return 1
-      fi
-      log_error "JDMC HA controls application startup on this node. Open HA management for its handoff state."
-      ;;
-    *) log_error "JDMC HA controls service changes during an independent-data handoff." ;;
+    status|tail|help|h|-h|--help|version|show_services|check_update) return 0 ;;
   esac
+  can_manage_existing_jdmc || [[ -d "$state/ha" ]] || return 0
+  reserve_jdmc_writers || return 1
+  case "$action" in
+    install|upgrade|uninstall) check_jdmc_ha_transition || return 1 ;;
+    *) check_jdmc_legacy_ha "$state" || return 1 ;;
+  esac
+  jdmc_path_exists "$state/ha/handoff.json" || return 0
+  if [[ "$action" == start && -z "$target" && "$skip_jdmc" == false ]]; then
+    manage_jdmc start || return 1
+  fi
+  log_error "JDMC HA controls application writes on this node. Use the HA page to check its role and handoff."
   return 1
 }
 
@@ -326,10 +318,11 @@ function main() {
     case "$action" in
       start|restart)   manage_jdmc "$action"; return ;;
       stop|close|down) manage_jdmc stop; return ;;
-      status)          manage_jdmc ps; return ;;
+      status)          manage_jdmc status; return ;;
       tail)            manage_jdmc logs; return ;;
     esac
   fi
+
   check_ha_handoff || return 1
 
   # Stale standalone containers can outlive their config and Compose files.
