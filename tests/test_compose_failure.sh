@@ -63,7 +63,7 @@ unexpected_compose() {
 }
 remove_stopped_openbao_init_container() { printf 'cleanup\n' >>"${COMPOSE_FAILURE_ROOT}/events"; }
 ensure_current_installer_link() { printf 'link\n' >>"${COMPOSE_FAILURE_ROOT}/events"; }
-container_jdmc_action() { printf 'jdmc %s\n' "$1" >>"${COMPOSE_FAILURE_ROOT}/events"; }
+manage_jdmc_service() { printf 'jdmc %s\n' "$1" >>"${COMPOSE_FAILURE_ROOT}/events"; }
 EOF
 
 for COMPOSE_FAILURE_OUTPUT in '' unexpected_compose; do

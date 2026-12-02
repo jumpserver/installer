@@ -240,7 +240,7 @@ sudo ./jmsctl.sh load_image
 
 ## 企業版 JDMC
 
-設定 `USE_XPACK=1` 的企業版節點透過獨立的 Compose 專案執行 JDMC。社群版略過 JDMC。連線方式、資料目錄及主機版遷移步驟見[企業版 JDMC](../docs/zh-hant/jdmc.md)。
+設定 `USE_XPACK=1` 的企業版節點透過主機 systemd 服務執行 JDMC。社群版略過 JDMC。連線方式、資料目錄及主機版遷移步驟見[企業版 JDMC](../docs/zh-hant/jdmc.md)。
 
 ## SSH Ansible 執行器
 

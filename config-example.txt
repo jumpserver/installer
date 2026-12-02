@@ -206,8 +206,8 @@ DOMAINS=
 # ENABLE_VIDEO_WORKER=true
 # VIDEO_WORKER_HOST=http://video-worker:9000
 
-# EE starts JDMC as an independent container before Core on each node.
-# Retire legacy native HA clusters with their original installer, then install afresh.
+# Enterprise nodes run jdmc.service on the host. Core authenticates over HTTPS.
+# JDMC_WEB_ADDR=0.0.0.0:9898
 # Community Edition does not download or install JDMC. JDMC inherits VOLUME_DIR
 # from the installer and has no separate enable/disable switch.
 

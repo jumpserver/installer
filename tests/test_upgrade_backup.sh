@@ -285,9 +285,9 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
   listed_image='jumpserver/chen:v3.10.21'
   retire_merged_services() { printf '%s\n' "$1" >>"${BACKUP_EVENTS}"; }
   jdmc_action_result=0
-  configure_container_jdmc() { :; }
-  container_jdmc_action() {
-    printf 'jdmc-%s\n' "$1" >>"${BACKUP_EVENTS}"
+  configure_jdmc() { :; }
+  deploy_jdmc() {
+    printf 'jdmc-deploy\n' >>"${BACKUP_EVENTS}"
     return "${jdmc_action_result}"
   }
   for service in core jdmc; do

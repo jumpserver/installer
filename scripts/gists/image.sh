@@ -94,7 +94,7 @@ function emit_image_mapping() {
 function emit_app_image_mapping() {
   local service=$1 namespace=$2 override
   if [[ "$service" == jdmc ]]; then
-    override=$(get_container_jdmc_image_override)
+    override=$(get_jdmc_image_override)
     if [[ -n "$override" ]]; then
       emit_image_mapping "$override" "$override" 1
       return

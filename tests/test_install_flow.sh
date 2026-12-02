@@ -66,7 +66,7 @@ record_stage() {
 prepare_config() { record_stage prepare; }
 perform_db_migrations() { record_stage migrations; [[ "${FAIL_STAGE}" != migrations ]]; }
 ensure_current_installer_link() { record_stage link; [[ "${FAIL_STAGE}" != link ]]; }
-container_jdmc_action() { record_stage "jdmc-$1"; [[ "${FAIL_STAGE}" != jdmc ]]; }
+deploy_jdmc() { record_stage jdmc-deploy; [[ "${FAIL_STAGE}" != jdmc ]]; }
 installation_log() { record_stage "success-$1"; }
 stop_disabled_video_worker() { :; }
 prepare_video_worker_volume() { :; }
