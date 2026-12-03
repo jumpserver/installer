@@ -82,46 +82,8 @@ function get_legacy_kotl_data_dir() {
   echo "$(get_jdmc_storage_root)/kotl"
 }
 
-# Distribution package hooks may start keepalived.service. JDMC owns a private
-# instance, so protect a fresh unit during installation and leave it disabled.
-function install_jdmc_keepalived() (
-  local unit=keepalived.service state enabled
-  state=$(systemctl show --property=LoadState --value "$unit") || {
-    [[ "$state" == not-found ]] || return 1
-  }
-  enabled=$(systemctl is-enabled "$unit" 2>/dev/null) || :
-  if [[ -e /etc/keepalived/keepalived.conf || -L /etc/keepalived/keepalived.conf ||
-        "$state" != not-found || "$enabled" == enabled* ]]; then
-    log_warn "Found an existing Keepalived configuration or unit. Leaving it under host administrator control."
-    return 1
-  fi
-
-  local mask="/run/systemd/system/$unit"
-  # Create our own runtime mask exclusively. Existing administrator masks stay in place.
-  ln -sT /dev/null "$mask" || return 1
-  local mask_id
-  mask_id=$(stat -c '%d:%i' "$mask") || return 1
-  finish_keepalived_install() {
-    local result=$? current
-    if [[ $(stat -c '%d:%i' "$mask" 2>/dev/null) != "$mask_id" || $(readlink "$mask") != /dev/null ]]; then
-      log_warn "The Keepalived unit mask changed during package installation; inspect $unit on this host."
-      exit 1
-    fi
-    rm -- "$mask" && systemctl daemon-reload || exit 1
-    current=$(systemctl is-enabled "$unit" 2>/dev/null) || :
-    case "$current" in
-      enabled|enabled-runtime) systemctl disable "$unit" || exit 1 ;;
-    esac
-    exit "$result"
-  }
-  trap finish_keepalived_install EXIT
-  systemctl daemon-reload || return 1
-  [[ $(systemctl show --property=LoadState --value "$unit") == masked ]] || return 1
-  "$@" keepalived
-)
-
 function install_jdmc_ha_dependencies() (
-  local tool ip_package=iproute2 ping_package=iputils need_keepalived=false failed=0
+  local tool ip_package=iproute2 ping_package=iputils failed=0
   local -a missing=() packages=() install_cmd=()
   for tool in keepalived ip ping; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
@@ -153,13 +115,10 @@ function install_jdmc_ha_dependencies() (
     case "$tool" in
       ip) packages+=("$ip_package") ;;
       ping) packages+=("$ping_package") ;;
-      keepalived) need_keepalived=true ;;
+      keepalived) packages+=(keepalived) ;;
     esac
   done
-  if (( ${#packages[@]} )); then "${install_cmd[@]}" "${packages[@]}" || failed=1; fi
-  if [[ "$need_keepalived" == true ]] && ! command -v keepalived >/dev/null 2>&1; then
-    install_jdmc_keepalived "${install_cmd[@]}" || failed=1
-  fi
+  "${install_cmd[@]}" "${packages[@]}" || failed=1
   for tool in "${missing[@]}"; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       log_warn "JDMC HA host command is missing: $tool"
