@@ -304,6 +304,11 @@ function get_host_ip() {
 
 function ensure_current_installer_link() (
   local current_dir=/opt/current target=/opt/current/installer staging
+  # Archive extraction can preserve group-write bits on the HA entrypoint.
+  local entry="$PROJECT_DIR/jmsctl.sh"
+  if [[ -f "$entry" && ! -L "$entry" && "$(stat -c '%u:%g:%h' -- "$entry")" == 0:0:1 ]]; then
+    chmod go-w -- "$entry" || return 1
+  fi
   [[ "$PROJECT_DIR" != "$target" ]] || return 0
   mkdir -p -- "$current_dir" || return 1
   if [[ -e "$target" && ! -L "$target" ]]; then

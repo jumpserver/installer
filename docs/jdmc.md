@@ -4,7 +4,7 @@
 
 Enterprise nodes with `USE_XPACK=1` run `jdmc.service` on the host. The installer extracts the matching JDMC image's `/dist` package and runs its installation script. The enterprise offline bundle includes the artifact.
 
-During installation and upgrades, the installer checks for `keepalived`, `ip` and `ping` and installs missing commands through the host package manager. Offline nodes need a local package source or preinstalled tools. The installer preserves existing Keepalived configurations and leaves a newly installed system service disabled. If dependencies are missing, it warns and continues the standalone deployment.
+During installation and upgrades, the installer checks for `keepalived`, `ip` and `ping` and installs missing commands through the host package manager. Offline nodes need a local package source or preinstalled tools. JDMC manages its own Keepalived instance and handles HA failover. If dependencies are missing, it warns and continues the standalone deployment.
 
 ## Startup and Core connectivity
 
