@@ -291,6 +291,13 @@ function check_ha_handoff() {
     *) check_jdmc_legacy_ha "$state" || return 1 ;;
   esac
   jdmc_path_exists "$state/ha/handoff.json" || return 0
+  if [[ "$action" == restart ]]; then
+    # Do not carry the shared installer lock into the exclusive HA worker.
+    # The worker re-reads the enrollment after acquiring the writer lock.
+    exec {jdmc_writer_fd}>&- || return 1
+    restart_ha_apps=true
+    return 0
+  fi
   if [[ "$action" == start && -z "$target" && "$skip_jdmc" == false ]]; then
     manage_jdmc start || return 1
   fi
@@ -299,7 +306,7 @@ function check_ha_handoff() {
 }
 
 function main() {
-  local action=${1-} target=${2-} skip_jdmc=false
+  local action=${1-} target=${2-} skip_jdmc=false restart_ha_apps=false
   check_os || return 3
   case "$action" in
     start|stop|restart|close|status|down)
@@ -315,6 +322,16 @@ function main() {
   esac
   # The recovery UI can operate before the business Compose configuration is ready.
   if [[ "$target" == jdmc ]]; then
+    if [[ "$action" == restart ]]; then
+      local state
+      state=$(get_current_jdmc_data_dir) || return 1
+      if jdmc_path_exists "$state/ha/handoff.json"; then
+        [[ $# == 2 && "$JDMC_SERVICE_NAME" == jdmc.service ]] || return 2
+        is_jdmc_enabled || return 1
+        "$JDMC_INSTALL_DIR/jdmc" -config "$JDMC_INSTALL_DIR/jdmc.yaml" -ha-restart-manager
+        return
+      fi
+    fi
     case "$action" in
       start|restart)   manage_jdmc "$action"; return ;;
       stop|close|down) manage_jdmc stop; return ;;
@@ -324,6 +341,15 @@ function main() {
   fi
 
   check_ha_handoff || return 1
+  if [[ "$restart_ha_apps" == true ]]; then
+    if (( $# > 2 )); then
+      log_error "Usage: jmsctl restart [service|--skip-jdmc]"
+      return 2
+    fi
+    [[ "$target" != ignore_db ]] || target=""
+    "$JDMC_INSTALL_DIR/jdmc" -config "$JDMC_INSTALL_DIR/jdmc.yaml" -ha-restart-apps "-ha-service=$target"
+    return
+  fi
 
   # Stale standalone containers can outlive their config and Compose files.
   if [[ "$action" == stop ]]; then
