@@ -129,3 +129,14 @@ mock_image_id='sha256:packaged'
 load_image_files >"${test_dir}/load.log"
 assert_eq 'image inspect -f {{.ID}} mysql:8.0' "$(cat "${docker_calls}")" 'matching packaged image IDs must still skip loading'
 printf 'PASS: bundled database images retain validation and load failure handling\n'
+
+test_image=jumpserver/jdmc:test
+installed_image=''
+mock_image_id='sha256:config'
+touch "${IMAGE_DIR}/jdmc:test.zst"
+printf '%s\n' 'sha256:manifest' >"${IMAGE_DIR}/jdmc:test.sha256"
+: >"${docker_calls}"
+image_scope=jdmc load_image_files >"${test_dir}/load.log"
+assert_contains "$(cat "${docker_calls}")" 'load'
+assert_contains "$(cat "${docker_calls}")" "image inspect ${test_image}"
+printf 'PASS: JDMC accepts a loaded image when Docker reports the config digest instead of the manifest digest\n'

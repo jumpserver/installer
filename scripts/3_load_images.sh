@@ -49,8 +49,6 @@ function load_image_files() {
         report_image_failure "${image}" "$(gettext 'Error loading image'): ${filename}" || load_failed=1
       elif ! docker image inspect "${image}" &>/dev/null; then
         report_image_failure "${image}" "$(gettext 'Docker image not found after loading'): ${image}" || load_failed=1
-      elif [[ ${image_scope:-all} == jdmc && "$(docker image inspect -f '{{.ID}}' "${image}" 2>/dev/null)" != "${saved_id}" ]]; then
-        report_image_failure "${image}" "Loaded image ID does not match the package: ${image}" || load_failed=1
       fi
     else
       echo "$(gettext 'Docker image loaded, skipping')"
