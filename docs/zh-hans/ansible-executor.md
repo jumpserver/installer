@@ -8,7 +8,7 @@ Core/Celery 复用原 `ANSIBLE_DOCKER_ENABLED` 开关：开启时通过 SSH 使�
 
 在线升级时重新拉取对应标签。离线包按镜像 ID 加载更新，运行时不访问镜像仓库。CE 和 EE 共用同一执行器标签，离线包包含执行器。`ansible-executor:latest` 保留给旧版，新安装器不会使用它。CI 从已验证的 digest 打包镜像，发版只映射版本标签，不重新构建镜像。自定义 `OFFLINE_IMAGE_SERVICES` 时应包含 `ansible-executor`。
 
-执行器地址、端口和凭据路径统一使用 Core 默认值。自定义值写入安装器配置文件，由现有 `env_file` 传入 Core/Celery。Compose 仅分别指定两者的网域隧道地址。
+执行器地址、端口和凭据路径统一使用 Core 默认值。自定义值写入安装器配置文件，由现有 `env_file` 传入 Core/Celery。
 
 ## 密钥与启动
 
@@ -28,7 +28,7 @@ Core/Celery 复用原 `ANSIBLE_DOCKER_ENABLED` 开关：开启时通过 SSH 使�
 
 `USE_IPV6=1` 时两个网络均启用 IPv6，执行网 IPv6 地址由 Docker 自动分配。Core/Celery 的默认出口由 Docker 自动选择，业务网和执行网均保留出站能力。自定义出口防火墙规则时，需允许实际使用的网络出站。
 
-Core/Celery 不挂载 Docker socket。Celery 恢复 `CELERY_PRIVILEGED` 配置，默认 `true`，以便关闭 Ansible Docker 隔离时，普通 Playbook 仍能在 Celery 内通过 `bwrap` 创建隔离命名空间。Core 和 SSH 执行器不启用 privileged。只使用 SSH 执行器的部署可设置 `CELERY_PRIVILEGED=false`；修改后需要重建 Celery 容器，单纯重启进程不会改变容器权限。privileged 会扩大 Celery 容器的宿主机权限，`bwrap` 隔离不能消除这项部署风险。
+Core 容器同时运行 Web 服务、Celery Worker 和 Beat。Core 与执行器均不挂载 Docker socket。建议保留默认的 `CORE_PRIVILEGED=false` 并通过 SSH 使用执行器。关闭隔离后，若本地 Playbook 无法通过 `bwrap` 创建命名空间，建议重新开启隔离。确需本地执行时，可在 `config.txt` 设置 `CORE_PRIVILEGED=true`，等待任务结束后执行 `./jmsctl.sh restart core` 重建容器。此操作也会扩大 Web 服务对宿主机的权限。升级不会继承 `CELERY_PRIVILEGED`。
 
 关闭 Ansible Docker 隔离不会停止常驻执行器，便于从页面重新开启；本地执行不享有执行器提供的任务 UID 和文件隔离。`ANSIBLE_EXECUTOR_ENABLED=0` 仅控制是否部署本地执行器容器，与功能开关独立。
 
@@ -38,7 +38,7 @@ Core/Celery 不挂载 Docker socket。Celery 恢复 `CELERY_PRIVILEGED` 配置�
 
 资产地址须可从执行器访问，`127.0.0.1` 表示执行器自身。执行网保留访问外部资产的出口，不设为 `internal` 网络。普通自动化由 Celery 执行，但资产页即时账号发现和风险检测由 Core 同步执行，因此两者都需要连接执行器。
 
-网域隧道必须返回创建它的容器：Celery 默认使用 `celery`，Core 默认使用 `core`。多节点部署分别配置 `ANSIBLE_EXECUTOR_GATEWAY_HOST`（Celery）和 `ANSIBLE_EXECUTOR_CORE_GATEWAY_HOST`（Core），使执行器能访问实际执行节点及其动态隧道端口。
+Web 和 Celery 创建的网域隧道默认都回连 `core`。多节点部署请将 `ANSIBLE_EXECUTOR_CORE_GATEWAY_HOST` 设为执行器可访问的本机地址，并确保动态隧道端口可达。
 
 使用外部执行器时设置 `ANSIBLE_EXECUTOR_ENABLED=0` 和实际 HOST/PORT，并自行在 `client/` 提供私钥 `client` 及对应地址的可信 `known_hosts`。不得将服务私钥放入任务目录。任务仍通过不同 Linux UID 隔离，共享执行器内核和网络。
 

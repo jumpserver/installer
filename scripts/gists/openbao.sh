@@ -175,7 +175,7 @@ function set_openbao_ca_cert() {
   local target_file="${target_dir}/ca.crt"
   local tmp_file="${target_file}.tmp.$$"
 
-  # Core and Celery already mount CONFIG_DIR/certs. Prepare the CA before
+  # Core already mounts CONFIG_DIR/certs. Prepare the CA before
   # either starts, so no nested file mountpoint needs to be created.
   mkdir -p "${target_dir}" || return 1
   if ! cp "${source_file}" "${tmp_file}" || \

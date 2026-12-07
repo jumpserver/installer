@@ -8,7 +8,7 @@ mkdir -p "${PG18_WORK}"
 PG18_UPGRADE_ACTIVE=1
 PG18_IMAGE=postgres:test
 calls="${PG18_WORK}/calls"
-enabled='core web celery koko ansible-executor future-service'
+enabled='core web koko ansible-executor future-service'
 failed_container=''
 dependency_failure=''
 test_redis_host=redis
@@ -39,7 +39,8 @@ docker() {
 cat >"${PG18_WORK}/writers" <<'WRITERS'
 /jms_core true always 0 core
 /jms_web true unless-stopped 0 web
-/jms_celery false on-failure 3 celery
+/jms_celery true always 0 celery
+/jms_razor false on-failure 3 razor
 /jms_chen true always 0 chen
 /jms_kael false always 0 kael
 /jms_lion true always 0 lion
@@ -52,13 +53,13 @@ calls_text=$(cat "${calls}")
 assert_contains "${calls_text}" $'db up -d\nwait jms_postgresql\nwait jms_redis\nprepare ' 'datastores must be restored and healthy before applications start'
 assert_contains "${calls_text}" 'prepare core web koko ansible-executor future-service' 'recovery must prepare enabled new services'
 assert_contains "${calls_text}" 'compose up -d --no-deps --force-recreate koko ansible-executor future-service' 'new services must start from Compose with their restart policies'
-for service in chen kael lion magnus nec; do
+for service in celery chen kael lion magnus nec; do
   [[ "${calls_text}" != *"${service}"* ]] || fail "recovery must skip retired ${service} and its restart policy"
 done
 assert_contains "${calls_text}" 'compose up -d core web' 'previously running services must be restored'
-assert_contains "${calls_text}" 'docker update --restart=on-failure:3 /jms_celery' 'stopped service restart policy must be preserved'
+assert_contains "${calls_text}" 'docker update --restart=on-failure:3 /jms_razor' 'stopped service restart policy must be preserved'
 assert_contains "${calls_text}" 'jms_ansible_executor' 'executor container name must be mapped correctly'
-[[ "${calls_text}" != *'compose up -d core web celery'* ]] || fail 'previously stopped services must remain stopped'
+[[ "${calls_text}" != *'compose up -d core web razor'* ]] || fail 'previously stopped services must remain stopped'
 [[ "${calls_text}" != *'disabled-service'* ]] || fail 'disabled services must not start'
 assert_eq complete "$(cat "${PG18_WORK}/phase")" 'all recovered services must be healthy before completion'
 printf 'PASS: recovery starts and checks new enabled services while preserving recorded intent\n'

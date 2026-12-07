@@ -387,7 +387,7 @@ function migrate_config() {
   migrate_compat_config "RAZOR_RDP_PORT" "RDP_PORT" "3389"
   migrate_compat_config "VIDEO_WORKER_ENABLED" "VIDEO_ENABLED" ""
   migrate_compat_config "VIDEO_WORKER_ENABLED" "VIDEO_ENABLE" ""
-  for component in CORE AI CELERY KOKO WEB MAGNUS RAZOR XRDP NEC; do
+  for component in CORE AI KOKO WEB MAGNUS RAZOR XRDP NEC; do
     migrate_compat_config "${component}_ENABLED" "${component}_ENABLE" ""
   done
 }
@@ -727,9 +727,13 @@ function main() {
 
   echo_yellow "\n5. $(gettext 'Update Configuration File')"
   update_config_if_need
+  if [[ "$(get_config CELERY_ENABLED)" == 0 || "$(get_config CORE_ENABLED)" == 0 ]]; then
+    log_warn "Core and Celery now share CORE_ENABLED. Review this node's role before starting the upgraded deployment."
+  fi
+  log_warn "Core now runs Celery. CELERY_PRIVILEGED is not inherited. If Ansible Docker isolation is disabled, check local bwrap permissions. Prefer enabling isolation. CORE_PRIVILEGED=true grants host privileges to the entire Core container and requires recreation."
   if is_jdmc_enabled && ! configure_jdmc; then
     export JDMC_CALLBACK_UNAVAILABLE=1
-    jdmc_warning="JDMC callback setup failed. After repair, run ./jmsctl.sh restart jdmc, ./jmsctl.sh start core and ./jmsctl.sh start celery from this installer"
+    jdmc_warning="JDMC callback setup failed. After repair, run ./jmsctl.sh restart jdmc, ./jmsctl.sh start core from this installer"
     warn_jdmc_unavailable "$jdmc_warning"
   fi
 
@@ -738,7 +742,7 @@ function main() {
   write_upgrade_recovery_state recovery_required || exit 1
   UPGRADE_DATABASE_MIGRATION_STARTED=1
   retire_merged_services stop || {
-    log_error "Failed to stop services merged into KoKo or Razor; retry the upgrade"
+    log_error "Failed to stop services merged into Core, KoKo or Razor; retry the upgrade"
     exit 1
   }
   upgrade_internal_postgresql || {

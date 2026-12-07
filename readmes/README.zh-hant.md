@@ -179,7 +179,7 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `IMAGE_PULL_PREFIX`、`NAMESPACE`、`IMAGE_PULL_SCOPE`、`IMAGE_PULL_POLICY` | 空、`jumpserver`、`jumpserver`、`Always` | 鏡像來源與本機命名 |
 | `USE_XPACK` | `0` | 部署 JDMC 等企業版元件 |
 | `KOKO_SSH_PORT`、`RAZOR_RDP_PORT`、`MAGNUS_PORT`、`NEC_VNC_PORT` | `2222`、`3389`、`5525`、`15900` | 元件連接埠 |
-| `ANSIBLE_EXECUTOR_*`、`CELERY_PRIVILEGED` | 內建預設值 | 執行器部署與 Celery 隔離 |
+| `ANSIBLE_EXECUTOR_*`、`CORE_PRIVILEGED` | 內建預設值 | 執行器部署與 Core 特權模式 |
 | `*_ENABLED` | `1` | 設為 `0` 可關閉對應服務 |
 
 ### 內建資料庫
@@ -248,7 +248,7 @@ sudo ./jmsctl.sh load_image
 
 執行器在獨立的 `executor` 網路中監聽 2222，不發布主機連接埠，也不掛載 Core 資料或 Docker socket。首次啟動會為每套安裝產生金鑰，重啟和升級會保留金鑰；請備份 `${CONFIG_DIR}/ansible-executor`。
 
-網路、隔離、資源限制、外部執行器和 `CELERY_PRIVILEGED` 的取捨見 [SSH Ansible 執行器](../docs/zh-hant/ansible-executor.md)。
+網路、隔離、資源限制、外部執行器和 `CORE_PRIVILEGED` 的取捨見 [SSH Ansible 執行器](../docs/zh-hant/ansible-executor.md)。
 
 ## 儲存庫結構
 

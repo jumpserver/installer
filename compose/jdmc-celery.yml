@@ -1,7 +1,0 @@
-services:
-  celery:
-    extends:
-      file: jdmc.yml
-      service: core
-    extra_hosts:
-      - "host.docker.internal:host-gateway"

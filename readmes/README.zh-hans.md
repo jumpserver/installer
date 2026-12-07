@@ -179,7 +179,7 @@ Docker 网络 `DOCKER_SUBNET`（默认 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `IMAGE_PULL_PREFIX`、`NAMESPACE`、`IMAGE_PULL_SCOPE`、`IMAGE_PULL_POLICY` | 空、`jumpserver`、`jumpserver`、`Always` | 镜像来源与本地命名 |
 | `USE_XPACK` | `0` | 部署 JDMC 等企业版组件 |
 | `KOKO_SSH_PORT`、`RAZOR_RDP_PORT`、`MAGNUS_PORT`、`NEC_VNC_PORT` | `2222`、`3389`、`5525`、`15900` | 组件端口 |
-| `ANSIBLE_EXECUTOR_*`、`CELERY_PRIVILEGED` | 内置默认值 | 执行器部署与 Celery 隔离 |
+| `ANSIBLE_EXECUTOR_*`、`CORE_PRIVILEGED` | 内置默认值 | 执行器部署与 Core 特权模式 |
 | `*_ENABLED` | `1` | 设为 `0` 可关闭对应服务 |
 
 ### 内置数据库
@@ -248,7 +248,7 @@ sudo ./jmsctl.sh load_image
 
 执行器在独立的 `executor` 网络中监听 2222，不发布宿主机端口，也不挂载 Core 数据或 Docker socket。首次启动会为每套安装生成密钥，重启和升级会保留密钥；请备份 `${CONFIG_DIR}/ansible-executor`。
 
-网络、隔离、资源限制、外部执行器和 `CELERY_PRIVILEGED` 的取舍见 [SSH Ansible 执行器](../docs/zh-hans/ansible-executor.md)。
+网络、隔离、资源限制、外部执行器和 `CORE_PRIVILEGED` 的取舍见 [SSH Ansible 执行器](../docs/zh-hans/ansible-executor.md)。
 
 ## 仓库结构
 

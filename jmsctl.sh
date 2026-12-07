@@ -64,10 +64,13 @@ function usage() {
   echo
 }
 
-# Free the listener ports of standalone services bundled into KoKo and Razor.
+# Stop retired workers and listeners before starting their replacements.
 function start_compose_services() {
   local service=$1 compose_cmd=$2
   shift 2
+  if [[ ( -z "$service" || "$service" == core ) && "$(get_config_or_env CORE_ENABLED)" != 0 ]]; then
+    retire_merged_services stop core || return 1
+  fi
   if [[ ( -z "$service" || "$service" == koko ) && "$(get_config_or_env KOKO_ENABLED)" != 0 ]]; then
     retire_merged_services stop koko || return 1
   fi
@@ -354,8 +357,8 @@ function main() {
   # Stale standalone containers can outlive their config and Compose files.
   if [[ "$action" == stop ]]; then
     case "$target" in
-      chen|kael|lion|magnus|nec) retire_merged_services stop "$target"; return ;;
-      koko|razor) retire_merged_services stop "$target" || return 1 ;;
+      celery|chen|kael|lion|magnus|nec) retire_merged_services stop "$target"; return ;;
+      core|koko|razor) retire_merged_services stop "$target" || return 1 ;;
       ''|ignore_db) retire_merged_services stop || return 1 ;;
     esac
   fi
