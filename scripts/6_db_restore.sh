@@ -15,7 +15,6 @@ DB_PASSWORD=$(get_config DB_PASSWORD)
 DB_NAME=$(get_config DB_NAME)
 RESTORE_TMP_FILE=""
 CORE_WAS_RUNNING=0
-CELERY_WAS_RUNNING=0
 started_db_env=0
 
 function restore_mysql() {
@@ -157,22 +156,15 @@ function stop_jms_core() {
     CORE_WAS_RUNNING=1
     docker stop jms_core &>/dev/null || return 1
   fi
-  if [[ "$(docker inspect -f '{{.State.Running}}' jms_celery 2>/dev/null)" == "true" ]]; then
-    CELERY_WAS_RUNNING=1
-    docker stop jms_celery &>/dev/null || return 1
-  fi
+  retire_merged_services stop core || return 1
 }
 
 function start_jms_core() {
   local cmd
-  local -a services=()
-
-  [[ "${CORE_WAS_RUNNING}" == "1" ]] && services+=(core)
-  [[ "${CELERY_WAS_RUNNING}" == "1" ]] && services+=(celery)
-  [[ ${#services[@]} -gt 0 ]] || return 0
+  [[ "${CORE_WAS_RUNNING}" == "1" ]] || return 0
 
   cmd=$(get_docker_compose_cmd_line) || return 1
-  ${cmd} up -d "${services[@]}" || return 1
+  ${cmd} up -d core || return 1
   remove_stopped_openbao_init_container
 }
 

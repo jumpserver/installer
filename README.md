@@ -179,7 +179,7 @@ Configuration is stored in `/opt/jumpserver/config` after installation:
 | `IMAGE_PULL_PREFIX`, `NAMESPACE`, `IMAGE_PULL_SCOPE`, `IMAGE_PULL_POLICY` | empty, `jumpserver`, `jumpserver`, `Always` | Image source and local naming |
 | `USE_XPACK` | `0` | Deploy enterprise components such as JDMC |
 | `KOKO_SSH_PORT`, `RAZOR_RDP_PORT`, `MAGNUS_PORT`, `NEC_VNC_PORT` | `2222`, `3389`, `5525`, `15900` | Component ports |
-| `ANSIBLE_EXECUTOR_*`, `CELERY_PRIVILEGED` | built-in defaults | Executor deployment and Celery isolation |
+| `ANSIBLE_EXECUTOR_*`, `CORE_PRIVILEGED` | built-in defaults | Executor deployment and Core privileges |
 | `*_ENABLED` | `1` | Disable an individual service with `0` |
 
 ### Built-in database
@@ -248,7 +248,7 @@ The installer deploys `jumpserver/ansible-executor` for CE and EE. Core and Cele
 
 The executor listens on 2222 inside a dedicated `executor` network, publishes no host port, and mounts neither Core data nor the Docker socket. Per-installation keys are generated on first start and kept across restarts and upgrades; back up `${CONFIG_DIR}/ansible-executor`.
 
-See [SSH Ansible executor](docs/ansible-executor.md) for networking, isolation, resource limits, external executors, and the `CELERY_PRIVILEGED` trade-off.
+See [SSH Ansible executor](docs/ansible-executor.md) for networking, isolation, resource limits, external executors, and the `CORE_PRIVILEGED` trade-off.
 
 ## Repository layout
 

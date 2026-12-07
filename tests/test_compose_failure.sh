@@ -101,7 +101,7 @@ for COMPOSE_FAILURE_OUTPUT in '' unexpected_compose; do
 done
 printf 'PASS: management and restore entry points stop on Compose generation failures\n'
 
-export COMPOSE_FAIL_AT=0 ANSIBLE_EXECUTOR_ENABLED=0 KOKO_ENABLED=1
+export COMPOSE_FAIL_AT=0 ANSIBLE_EXECUTOR_ENABLED=0 CORE_ENABLED=1 KOKO_ENABLED=1
 run_jmsctl() {
   : >"${test_dir}/events"
   bash +e +u "${fixture}/jmsctl.sh" "$@" >"${test_dir}/stdout"
@@ -110,27 +110,35 @@ startup_events() {
   run_jmsctl "$@" || return 1
   grep -E '^(legacy |compose up )' "${test_dir}/events"
 }
-assert_eq $'legacy stop koko\nlegacy stop razor\ncompose up -d' "$(startup_events start)"
-assert_eq $'legacy stop koko\nlegacy stop razor\ncompose up -d' "$(startup_events restart)"
+assert_eq $'legacy stop core\nlegacy stop koko\nlegacy stop razor\ncompose up -d' "$(startup_events start)"
+assert_eq $'legacy stop core\nlegacy stop koko\nlegacy stop razor\ncompose up -d' "$(startup_events restart)"
+assert_eq $'legacy stop core\ncompose up -d core' "$(startup_events restart core)"
 assert_eq $'legacy stop koko\ncompose up -d koko' "$(startup_events restart koko)"
 assert_eq $'legacy stop razor\ncompose up -d razor' "$(startup_events restart razor)"
 assert_eq 'compose up -d web' "$(startup_events restart web)"
-assert_eq $'legacy stop razor\ncompose up -d' "$(KOKO_ENABLED=0 startup_events start)"
-assert_eq $'legacy stop koko\ncompose up -d' "$(RAZOR_ENABLED=0 startup_events start)"
-assert_eq $'legacy stop koko\ncompose up -d' "$(USE_XPACK=0 startup_events start)"
+assert_eq $'legacy stop koko\nlegacy stop razor\ncompose up -d' "$(CORE_ENABLED=0 startup_events start)"
+assert_eq $'legacy stop core\nlegacy stop razor\ncompose up -d' "$(KOKO_ENABLED=0 startup_events start)"
+assert_eq $'legacy stop core\nlegacy stop koko\ncompose up -d' "$(RAZOR_ENABLED=0 startup_events start)"
+assert_eq $'legacy stop core\nlegacy stop koko\ncompose up -d' "$(USE_XPACK=0 startup_events start)"
 if LEGACY_STOP_STATUS=1 startup_events start; then
+  fail 'Core must not start when the legacy Celery container failed to stop'
+fi
+assert_eq 'legacy stop core' "$(cat "${test_dir}/events")"
+if LEGACY_STOP_STATUS=1 startup_events start koko; then
   fail 'KoKo must not start when a legacy container failed to stop'
 fi
 assert_eq 'legacy stop koko' "$(cat "${test_dir}/events")"
 if LEGACY_STOP_STATUS=1 startup_events restart razor; then
   fail 'Razor must not start when a legacy container failed to stop'
 fi
-printf 'PASS: startup stops legacy services before KoKo and Razor and propagates stop failures\n'
+printf 'PASS: startup stops legacy services before Core, KoKo and Razor and propagates stop failures\n'
 
 for target in '' ignore_db --skip-jdmc; do
   KOKO_ENABLED=0 run_jmsctl stop "${target}"
   assert_eq $'legacy stop\ncompose down -v' "$(cat "${test_dir}/events")"
 done
+run_jmsctl stop core
+assert_eq $'legacy stop core\ncompose stop core\ncompose rm -f core' "$(cat "${test_dir}/events")"
 run_jmsctl stop koko
 assert_eq $'legacy stop koko\ncompose stop koko\ncompose rm -f koko' "$(cat "${test_dir}/events")"
 run_jmsctl stop razor
@@ -150,7 +158,7 @@ COMPOSE_COMMAND_STATUS=127 run_jmsctl stop || status=$?
 assert_eq 127 "${status}" 'a missing Compose command must still be reported for the rest of the stack'
 assert_eq $'legacy stop\ncompose down -v' "$(cat "${test_dir}/events")"
 rm "${test_dir}/config.txt"
-for target in chen kael lion magnus nec; do
+for target in celery chen kael lion magnus nec; do
   run_jmsctl stop "${target}"
   assert_eq "legacy stop ${target}" "$(cat "${test_dir}/events")"
 done

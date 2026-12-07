@@ -168,12 +168,12 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
 
 (
   calls="${test_dir}/bundled-container-calls"
-  declare -A legacy_ids=([chen]=old-chen [kael]=old-kael [lion]=old-lion [magnus]=old-magnus [nec]=old-nec)
+  declare -A legacy_ids=([celery]=old-celery [chen]=old-chen [kael]=old-kael [lion]=old-lion [magnus]=old-magnus [nec]=old-nec)
   fail_action=''
   docker() {
     case "$1" in
       ps)
-        for service in chen kael lion magnus nec; do
+        for service in celery chen kael lion magnus nec; do
           if [[ "$*" == "ps -aq --filter name=^/jms_${service}$ --filter label=com.docker.compose.project=jms --filter label=com.docker.compose.service=${service}" ]]; then
             echo "${legacy_ids[${service}]:-}"
             return 0
@@ -191,9 +191,13 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
       *) fail "unexpected container operation: $*" ;;
     esac
   }
+  core_stop=$'update --restart=no old-celery\nstop old-celery'
   koko_stop=$'update --restart=no old-chen\nstop old-chen\nupdate --restart=no old-kael\nstop old-kael\nupdate --restart=no old-lion\nstop old-lion'
   razor_stop=$'update --restart=no old-magnus\nstop old-magnus\nupdate --restart=no old-nec\nstop old-nec'
-  expected="${koko_stop}"$'\n'"${razor_stop}"
+  expected="${core_stop}"$'\n'"${koko_stop}"$'\n'"${razor_stop}"
+  : >"${calls}"
+  retire_merged_services stop core
+  assert_eq "${core_stop}" "$(cat "${calls}")" 'a Core cutover must stop only the old Celery container'
   : >"${calls}"
   retire_merged_services stop razor
   assert_eq "${razor_stop}" "$(cat "${calls}")" 'a Razor cutover must stop only old Magnus and NEC containers'
@@ -205,13 +209,13 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
     retire_merged_services stop
     assert_eq "${expected}" "$(cat "${calls}")" 'legacy containers must stay stopped across upgrades and daemon restarts'
   done
-  for fail_action in 'update --restart=no old-lion' 'stop old-lion' 'stop old-nec'; do
+  for fail_action in 'stop old-celery' 'update --restart=no old-lion' 'stop old-lion' 'stop old-nec'; do
     if retire_merged_services stop; then fail "upgrade ignored failure: ${fail_action}"; fi
   done
   fail_action='rm old-kael'
   : >"${calls}"
   if retire_merged_services remove; then fail 'upgrade ignored a container removal failure'; fi
-  assert_eq $'rm old-chen\nrm old-kael' "$(cat "${calls}")"
+  assert_eq $'rm old-celery\nrm old-chen\nrm old-kael' "$(cat "${calls}")"
   fail_action=''
   : >"${calls}"
   retire_merged_services remove
@@ -221,7 +225,7 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
   retire_merged_services remove
   [[ ! -s "${calls}" ]] || fail 'missing legacy containers must be skipped'
 )
-printf 'PASS: upgrade stops and removes the old KoKo and Razor component containers and preserves their volumes\n'
+printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component containers and preserves their volumes\n'
 
 (
   export NAMESPACE=registry.example:5000/team/jumpserver/

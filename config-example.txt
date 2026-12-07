@@ -167,7 +167,6 @@ DOMAINS=
 
 # Configure the components that do not need to be started, by default all components will be started, if you do not need a certain component, you can set {component name}_ENABLED to 0 to turn it off
 # CORE_ENABLED=0
-# CELERY_ENABLED=0
 # KOKO_ENABLED=0
 # WEB_ENABLED=0
 # VIDEO_WORKER_ENABLED=0
@@ -176,9 +175,10 @@ DOMAINS=
 # the bundled Kael process and its Web route.
 # KAEL_ENABLED=0
 
-# Celery keeps privileged mode for local Ansible execution with bwrap.
-# SSH-only deployments can disable it; changing this requires recreating Celery.
-# CELERY_PRIVILEGED=true
+# Core runs the web server, Celery workers and Beat. SSH execution needs no privileges.
+# If local Playbooks require privileged bwrap, set this to true and recreate Core.
+# This grants extra host privileges to the web server as well as the workers.
+CORE_PRIVILEGED=false
 
 # Ansible Docker isolation uses the persistent SSH executor (no Docker socket or privileged mode).
 # The existing ANSIBLE_DOCKER_ENABLED feature setting controls SSH versus local execution.
@@ -190,8 +190,7 @@ DOMAINS=
 # ANSIBLE_EXECUTOR_PORT=2222
 # ANSIBLE_EXECUTOR_PRIVATE_KEY=/run/jms-executor/client
 # ANSIBLE_EXECUTOR_KNOWN_HOSTS=/run/jms-executor/known_hosts
-# Tunnel addresses must point back to the process creating the tunnel.
-# ANSIBLE_EXECUTOR_GATEWAY_HOST=celery
+# Both web and Celery tunnels must return to this Core node.
 # ANSIBLE_EXECUTOR_CORE_GATEWAY_HOST=core
 # ANSIBLE_EXECUTOR_MEMORY=4g
 # ANSIBLE_EXECUTOR_CPUS=2

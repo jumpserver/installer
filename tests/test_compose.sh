@@ -83,11 +83,10 @@ assert not services['core'].get('ports'), 'Core must not publish a host port'
 published = [(name, port['target']) for name, service in services.items()
              for port in service.get('ports', []) if str(port['published']) == '8080']
 assert published == [('web', 80)], published
-for name in ('core', 'celery'):
-    assert any(v['target'] == '/run/jdmc-core' and v['read_only'] for v in services[name]['volumes'])
-    hosts = services[name]['extra_hosts']
-    for alias in ('host.docker.internal', 'jdmc.host.internal'):
-        assert hosts.count(alias + '=host-gateway') == 1, (name, hosts)
+assert any(v['target'] == '/run/jdmc-core' and v['read_only'] for v in services['core']['volumes'])
+hosts = services['core']['extra_hosts']
+for alias in ('host.docker.internal', 'jdmc.host.internal'):
+    assert hosts.count(alias + '=host-gateway') == 1, hosts
 PYTEST
 )
 printf 'PASS: EE Web is the only service publishing host port 8080 with JDMC enabled\n'
@@ -159,23 +158,22 @@ assert services['koko']['healthcheck'] == {
 assert bool(config['networks']['executor'].get('enable_ipv6')) == bool(int(sys.argv[2]))
 assert bool(config['networks']['net'].get('enable_ipv6')) == bool(int(sys.argv[2]))
 assert config['networks']['executor']['ipam']['config'][0]['subnet'] == sys.argv[3]
-for name in ('core', 'celery'):
-    service = services[name]
-    assert bool(service.get('privileged')) == (name == 'celery'), name
-    assert all('docker.sock' not in v['source'] for v in service['volumes']), name
-    env = service['environment']
-    assert 'ANSIBLE_EXECUTION_BACKEND' not in env
-    assert 'ANSIBLE_DOCKER_ENABLED' not in env
-    for key in ('HOST', 'PORT', 'PRIVATE_KEY', 'KNOWN_HOSTS'):
-        assert 'ANSIBLE_EXECUTOR_' + key not in env
-    assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == name
-    assert set(service['networks']) == {'net', 'executor'}
-    credential_mount = next(v for v in service['volumes'] if v['target'] == '/run/jms-executor')
-    assert credential_mount['read_only']
+service = services['core']
+assert not service.get('privileged')
+assert all('docker.sock' not in v['source'] for v in service['volumes'])
+env = service['environment']
+assert 'ANSIBLE_EXECUTION_BACKEND' not in env
+assert 'ANSIBLE_DOCKER_ENABLED' not in env
+for key in ('HOST', 'PORT', 'PRIVATE_KEY', 'KNOWN_HOSTS'):
+    assert 'ANSIBLE_EXECUTOR_' + key not in env
+assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == 'core'
+assert set(service['networks']) == {'net', 'executor'}
+credential_mount = next(v for v in service['volumes'] if v['target'] == '/run/jms-executor')
+assert credential_mount['read_only']
 executor = services['ansible-executor']
 assert set(executor['networks']) == {'executor'}
 for name, service in services.items():
-    if name not in ('core', 'celery', 'ansible-executor'):
+    if name not in ('core', 'ansible-executor'):
         assert 'executor' not in service.get('networks', {}), name
 assert executor['image'].endswith('/ansible-executor:dev')
 assert executor['pull_policy'] == 'never'
@@ -203,12 +201,13 @@ python3 - "${test_dir}/native-ansible.json" <<'PYTEST'
 import json
 import sys
 services = json.load(open(sys.argv[1]))['services']
-for name in ('core', 'celery'):
-    env = services[name]['environment']
-    assert env['ANSIBLE_DOCKER_ENABLED'] == 'false'
-    assert 'ANSIBLE_EXECUTION_BACKEND' not in env
+env = services['core']['environment']
+assert env['ANSIBLE_DOCKER_ENABLED'] == 'false'
+assert 'ANSIBLE_EXECUTION_BACKEND' not in env
 assert 'ansible-executor' in services
-assert services['celery']['privileged'] is True
+assert 'celery' not in services
+assert services['core']['command'] == ['start', 'all']
+assert not services['core'].get('privileged')
 PYTEST
 printf 'PASS: existing Ansible isolation setting is passed through without forcing SSH\n'
 
@@ -216,20 +215,20 @@ printf 'PASS: existing Ansible isolation setting is passed through without forci
   cd "${TEST_ROOT}"
   export JS_CONFIG_DIR="${ce_dir}"
   . ./scripts/utils.sh
-  set_config CELERY_PRIVILEGED false
+  set_config CORE_PRIVILEGED true
   compose_cmd=$(get_docker_compose_cmd_line)
-  ${compose_cmd} --env-file "${CONFIG_FILE}" config --format json >"${test_dir}/unprivileged-celery.json"
-  set_config CELERY_PRIVILEGED ''
+  ${compose_cmd} --env-file "${CONFIG_FILE}" config --format json >"${test_dir}/privileged-core.json"
+  set_config CORE_PRIVILEGED false
 )
-python3 - "${test_dir}/unprivileged-celery.json" <<'PYTEST'
+python3 - "${test_dir}/privileged-core.json" <<'PYTEST'
 import json
 import sys
 services = json.load(open(sys.argv[1]))['services']
-for name in ('core', 'celery', 'ansible-executor'):
-    assert not services[name].get('privileged'), name
+for name in ('core', 'ansible-executor'):
+    assert bool(services[name].get('privileged')) == (name == 'core'), name
     assert all('docker.sock' not in v['source'] for v in services[name]['volumes']), name
 PYTEST
-printf 'PASS: Celery privileged mode can be explicitly disabled\n'
+printf 'PASS: Core privileged mode requires explicit opt-in\n'
 
 (
   cd "${TEST_ROOT}"
@@ -250,15 +249,14 @@ import json
 import sys
 services = json.load(open(sys.argv[1]))['services']
 assert 'ansible-executor' not in services
-for name in ('core', 'celery'):
-    env = services[name]['environment']
-    assert env['ANSIBLE_EXECUTOR_HOST'] == 'remote-executor.example'
-    assert env['ANSIBLE_EXECUTOR_PORT'] == '2223'
-    assert env['ANSIBLE_EXECUTOR_PRIVATE_KEY'] == '/run/custom/client'
-    assert env['ANSIBLE_EXECUTOR_KNOWN_HOSTS'] == '/run/custom/known_hosts'
-    assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == name + '.example'
+env = services['core']['environment']
+assert env['ANSIBLE_EXECUTOR_HOST'] == 'remote-executor.example'
+assert env['ANSIBLE_EXECUTOR_PORT'] == '2223'
+assert env['ANSIBLE_EXECUTOR_PRIVATE_KEY'] == '/run/custom/client'
+assert env['ANSIBLE_EXECUTOR_KNOWN_HOSTS'] == '/run/custom/known_hosts'
+assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == 'core.example'
 PYTEST
-printf 'PASS: separate caller networks and tunnel addresses in IPv4, IPv6 and external-executor configurations\n'
+printf 'PASS: Core network and tunnel address in IPv4, IPv6 and external-executor configurations\n'
 
 printf 'PASS: default and all-feature Compose configurations render\n'
 printf 'PASS: optional infrastructure images stay out of the offline manifest\n'

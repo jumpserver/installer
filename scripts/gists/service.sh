@@ -1,6 +1,6 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postgresql-upgrade-standalone.sh"
 
-common_services=(core celery ansible-executor koko web)
+common_services=(core ansible-executor koko web)
 xpack_services=(razor xrdp video-worker)
 
 
@@ -275,7 +275,6 @@ function get_docker_compose_cmd_line() {
   done
   if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
     if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/jdmc.yml"; fi
-    if [[ " ${services} " == *" celery "* ]]; then cmd+=" -f compose/jdmc-celery.yml"; fi
   fi
 
   if [[ "${ignore_db}" != "ignore_db" ]]; then
@@ -326,10 +325,11 @@ function retire_merged_services() {
   local action=$1 target=${2:-} service container_id
   local -a services
   case "${target}" in
+    core) services=(celery) ;;
     koko) services=(chen kael lion) ;;
     razor) services=(magnus nec) ;;
-    '') services=(chen kael lion magnus nec) ;;
-    chen|kael|lion|magnus|nec) services=("${target}") ;;
+    '') services=(celery chen kael lion magnus nec) ;;
+    celery|chen|kael|lion|magnus|nec) services=("${target}") ;;
     *) return 1 ;;
   esac
   for service in "${services[@]}"; do

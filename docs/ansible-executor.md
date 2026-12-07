@@ -8,7 +8,7 @@ Core and Celery reuse the existing `ANSIBLE_DOCKER_ENABLED` switch: when enabled
 
 Online upgrades pull the matching tag again. Offline packages update by image ID and never contact a registry at runtime. CE and EE share the same executor tag, and offline packages include the executor. `ansible-executor:latest` is reserved for older versions and is not used by new installers. CI packages images from a verified digest; releases only map version tags and do not rebuild images. When customizing `OFFLINE_IMAGE_SERVICES`, include `ansible-executor`.
 
-The executor address, port, and credential paths use Core defaults. Custom values go into the installer configuration file and are passed to Core and Celery through the existing `env_file`. Compose only sets the gateway tunnel address for each of them.
+The executor address, port, and credential paths use Core defaults. Custom values go into the installer configuration file and are passed to Core and Celery through the existing `env_file`.
 
 ## Keys and startup
 
@@ -28,7 +28,7 @@ The business network keeps the existing `DOCKER_SUBNET`. The execution network u
 
 With `USE_IPV6=1`, both networks enable IPv6 and Docker assigns the execution network's IPv6 addresses automatically. Core and Celery egress is chosen by Docker; both networks keep outbound access. Custom egress firewall rules must allow the network actually in use.
 
-Core and Celery do not mount the Docker socket. Celery restores the `CELERY_PRIVILEGED` setting, default `true`, so ordinary playbooks can still create isolated namespaces through `bwrap` inside Celery when Ansible Docker isolation is disabled. Core and the SSH executor are not privileged. Deployments that use only the SSH executor can set `CELERY_PRIVILEGED=false`; changing it requires recreating the Celery container, because restarting the process does not change container privileges. Privileged mode expands Celery's host privileges, and `bwrap` isolation cannot remove that deployment risk.
+Core runs the web server, Celery workers and Beat in one container. Core and the executor do not mount the Docker socket. Keep the default `CORE_PRIVILEGED=false` and use SSH isolation. When isolation is disabled and local Playbooks cannot create namespaces with `bwrap`, prefer re-enabling isolation. If local execution is required, set `CORE_PRIVILEGED=true` in `config.txt` and recreate Core with `./jmsctl.sh restart core` after running jobs finish. This grants extra host privileges to the web server too. Upgrades do not inherit `CELERY_PRIVILEGED`.
 
 Disabling Ansible Docker isolation does not stop the persistent executor, so it can be re-enabled from the web UI. Local execution does not get the executor's per-task UID and file isolation. `ANSIBLE_EXECUTOR_ENABLED=0` only controls whether the local executor container is deployed; it is independent of the feature switch.
 
@@ -38,7 +38,7 @@ Default total resource limits are 4 GiB memory, 2 CPUs, and 1024 PIDs; adjust th
 
 Asset addresses must be reachable from the executor; `127.0.0.1` means the executor itself. The execution network keeps egress to external assets and is not marked `internal`. Normal automation runs in Celery, but immediate account discovery and risk detection from the asset page run synchronously in Core, so both need to reach the executor.
 
-The gateway tunnel must return to the container that created it: Celery uses `celery` by default and Core uses `core`. Multi-node deployments set `ANSIBLE_EXECUTOR_GATEWAY_HOST` (Celery) and `ANSIBLE_EXECUTOR_CORE_GATEWAY_HOST` (Core) separately so the executor can reach the actual execution node and its dynamic tunnel port.
+Web and Celery tunnels return to `core` by default. For multi-node deployments set `ANSIBLE_EXECUTOR_CORE_GATEWAY_HOST` to the address the executor can use to reach this Core node and its dynamic tunnel ports.
 
 To use an external executor, set `ANSIBLE_EXECUTOR_ENABLED=0` and the actual HOST and PORT, and provide the private key `client` plus a trusted `known_hosts` for the corresponding address in `client/`. Never put the service private key in the task directory. Tasks are still isolated by different Linux UIDs but share the executor kernel and network.
 
