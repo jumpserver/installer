@@ -50,7 +50,7 @@ function post_install() {
   echo_yellow "\n2. $(gettext 'Other management commands')"
   echo "./jmsctl.sh stop"
   echo "./jmsctl.sh restart"
-  echo "./jmsctl.sh backup"
+  echo "./jmsctl.sh backup_db"
   echo "./jmsctl.sh upgrade"
   echo "$(gettext 'For more commands, you can enter ./jmsctl.sh --help to understand')"
 
