@@ -20,7 +20,7 @@ services:
       - ${VOLUME_DIR}/core/data:/opt/jumpserver/data
       - ${CONFIG_DIR}/ansible-executor/client:/run/jms-executor:ro
     healthcheck:
-      test: "check http://localhost:8080/api/health/ && bash /opt/jumpserver/utils/check_celery.sh"
+      test: "check http://localhost:8080/api/health/"
       interval: 10s
       timeout: 5s
       retries: 3

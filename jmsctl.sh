@@ -45,9 +45,11 @@ function usage() {
   echo "Management Commands: "
   echo "  config            $(gettext 'Configuration  Tools')"
   echo "  start [service|--skip-jdmc]   $(gettext 'Start     JumpServer')"
-  echo "  stop [--skip-jdmc]    $(gettext 'Stop      JumpServer')"
+  echo "  stop [service|--skip-jdmc]    $(gettext 'Stop      JumpServer')"
   echo "  restart [service|--skip-jdmc] $(gettext 'Restart   JumpServer')"
-  echo "  status [--skip-jdmc]  $(gettext 'Check     JumpServer')"
+  echo "  {start|stop|restart|status} celery    Manage Core's Celery workers and Beat in place"
+  echo "  {start|stop|restart|status} gunicorn  Manage Core's HTTP server in place"
+  echo "  status [celery|gunicorn|--skip-jdmc]  $(gettext 'Check     JumpServer')"
   echo "  down              $(gettext 'Offline   JumpServer')"
   echo "  uninstall         $(gettext 'Uninstall JumpServer')"
   echo
@@ -128,6 +130,18 @@ function start_applications() {
     up_application_stack "$compose_cmd" "$operation" "${flags[@]}" || return 1
   fi
   remove_stopped_openbao_init_container
+}
+
+function manage_core_processes() {
+  local compose_cmd
+  compose_cmd=$(get_docker_compose_cmd_line) || return 1
+  ${compose_cmd} exec -T core sh -c '
+    if [ ! -S /opt/jumpserver/tmp/service-supervisor.sock ]; then
+      echo "Process control requires a running Core with supervisor support." >&2
+      exit 1
+    fi
+    exec python /opt/jumpserver/utils/service_supervisor.py "--$1" "$2"
+  ' sh "$1" "$2"
 }
 
 function start_or_restart_jumpserver() {
@@ -357,7 +371,11 @@ function main() {
   # Stale standalone containers can outlive their config and Compose files.
   if [[ "$action" == stop ]]; then
     case "$target" in
-      celery|chen|kael|lion|magnus|nec) retire_merged_services stop "$target"; return ;;
+      celery)
+        retire_merged_services stop celery || return 1
+        [[ -f "$CONFIG_FILE" ]] || return 0
+        ;;
+      chen|kael|lion|magnus|nec) retire_merged_services stop "$target"; return ;;
       core|koko|razor) retire_merged_services stop "$target" || return 1 ;;
       ''|ignore_db) retire_merged_services stop || return 1 ;;
     esac
@@ -379,6 +397,18 @@ function main() {
       ;;
   esac
   check_config_file || return 3
+
+  if [[ "$target" == celery || "$target" == gunicorn ]]; then
+    case "$action" in
+      start|stop|restart|status)
+        if [[ "$target" == celery && ( "$action" == start || "$action" == restart ) ]]; then
+          retire_merged_services stop celery || return 1
+        fi
+        manage_core_processes "$action" "$target"
+        return
+        ;;
+    esac
+  fi
 
   case "$action" in
     start|restart) start_or_restart_jumpserver ;;

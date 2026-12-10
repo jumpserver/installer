@@ -121,6 +121,9 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `start` | 啟動所有已啟用的服務 |
 | `stop [服務]` | 停止並移除容器，`VOLUME_DIR` 中的資料會保留 |
 | `restart [服務]` | 重啟全部服務或單一服務 |
+| `start celery`, `stop celery`, `restart celery` | 在執行中的 Core 容器內管理 Celery Worker 和 Beat |
+| `start gunicorn`, `stop gunicorn`, `restart gunicorn` | 管理 Core 內的 HTTP 服務，不影響獨立的 `web` 容器 |
+| `status celery`, `status gunicorn` | 查看各程序狀態和 PID，以及 Celery Worker 上次心跳距今的時間。有程序已停止時回傳 3。 |
 | `status` | 查看容器狀態；企業版同時顯示 JDMC 狀態 |
 | `close [服務]` | 停止應用程式容器，但保留資料庫容器執行 |
 | `down [服務]` | 停止並移除全部容器，或移除單一服務 |
@@ -136,6 +139,8 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `video-worker <start\|stop\|restart\|status>` | 管理企業版 video-worker |
 | `uninstall` | 移除容器和網路，並可選清理檔案、鏡像和 Docker 程式；破壞性步驟會先確認 |
 | `version` | 顯示目前安裝版本 |
+
+這兩組指令需要搭配支援此功能的 Core 映像檔。容器健康檢查只檢測 Core 的 HTTP 介面。停止 Celery 不影響健康檢查，停止 Gunicorn 會導致檢查失敗。重新啟動 Core 容器後，兩組程序都會啟動。
 
 執行 `./jmsctl.sh --help` 可查看完整命令摘要。
 

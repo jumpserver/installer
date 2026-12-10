@@ -121,6 +121,9 @@ Run `sudo ./jmsctl.sh <command>` from the installer directory. To manage only JD
 | `start` | Start all enabled services |
 | `stop [service]` | Stop and remove containers; data in `VOLUME_DIR` is kept |
 | `restart [service]` | Restart all services or one service |
+| `start celery`, `stop celery`, `restart celery` | Manage Celery workers and Beat inside the running Core container |
+| `start gunicorn`, `stop gunicorn`, `restart gunicorn` | Manage Core’s HTTP server independently of the `web` container |
+| `status celery`, `status gunicorn` | Show process state and PID for the selected group, plus the age of each Celery worker heartbeat. Exit code 3 means a process is stopped. |
 | `status` | Show container status, and JDMC status on the enterprise edition |
 | `close [service]` | Stop application containers but leave database containers running |
 | `down [service]` | Stop and remove all containers, or one service |
@@ -136,6 +139,8 @@ Run `sudo ./jmsctl.sh <command>` from the installer directory. To manage only JD
 | `video-worker <start\|stop\|restart\|status>` | Manage the enterprise video worker |
 | `uninstall` | Remove containers, networks, and optionally files, images, and Docker binaries; prompts before destructive steps |
 | `version` | Show the installed version |
+
+These commands require a compatible Core image. The container health check only probes Core’s HTTP endpoint. Stopping Celery leaves the check unaffected. Stopping Gunicorn makes it fail. Restarting the Core container starts both groups again.
 
 Run `./jmsctl.sh --help` for the full command summary.
 
