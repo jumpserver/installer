@@ -60,7 +60,7 @@ get_config() {
   case "$1" in
     DB_HOST) printf 'postgresql\n' ;;
     REDIS_HOST) printf 'redis\n' ;;
-    HA_MODE|REDIS_EXPOSE_PORT|USE_IPV6) printf '%s\n' "${2:-}" ;;
+    REDIS_EXPOSE_PORT|USE_IPV6) printf '%s\n' "${2:-}" ;;
     *) printf '%s\n' "${2:-}" ;;
   esac
 }

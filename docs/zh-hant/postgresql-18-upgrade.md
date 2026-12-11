@@ -44,8 +44,4 @@
 
 ## JDMC 主備
 
-JDMC 主備由兩台協調維護：停止業務和選舉，遷移主庫，重新建立 18 備庫，驗證串流複製、同步提交和啟動寫入隔離，再更新應用並退出維護。
-
-兩台 JDMC 必須先具備此遷移能力。新的完整升級包宣告 `maintenance-pg18-v1`，舊 JDMC 會拒絕該包，避免跳過資料庫遷移。`pg_rewind` 不承擔資料庫大版本遷移。
-
-參考 PostgreSQL 的 [升級說明](https://www.postgresql.org/docs/18/upgrading.html) 和 [主備版本要求](https://www.postgresql.org/docs/18/warm-standby.html)。
+此遷移適用於單機節點。JDMC HA 管理節點期間，安裝程式會阻止升級。請先在 JDMC 中完成解除 HA，再執行升級。

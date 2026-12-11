@@ -44,7 +44,6 @@ function get_jdmc_image() {
 }
 
 function cleanup_jdmc_legacy_switches() {
-  remove_config JDMC_SOCK_PATH || return 1
   remove_config KOTL_ENABLED
   remove_config JDMC_HOST_ENABLED
   remove_config JDMC_ENABLED
@@ -135,84 +134,12 @@ function check_jdmc_runtime() {
   fi
 }
 
-# A completed legacy uninstall may leave a terminal receipt. Older cfgcli
-# releases predate the read-only state check, so recognize their published receipt.
-function jdmc_retirement_complete() {
-  local dir=$1 file
-  for file in "$dir"/{postgresql-original-config.json,sync-last-success.json,jumpserver-config.before-activate,writer-containers.generation,writer-containers.expected,writer-containers.originally-running,writer-containers.restart-policies,writer-containers.stopped} /run/jdmc-ha/startup-source-reservation.json; do
-    jdmc_path_exists "$file" && return 1
-  done
-  [[ -d "$dir" && ! -L "$dir" && $(stat -c %u "$dir") == 0 ]] || return 1
-  for file in "$dir/standalone" "$dir/state.json"; do
-    [[ -f "$file" && ! -L "$file" && $(stat -c '%u:%a:%h' "$file") == 0:600:1 ]] || return 1
-  done
-  [[ $(stat -c %s "$dir/standalone") -le 4096 && $(stat -c %s "$dir/state.json") -le 65536 ]] || return 1
-  jq -e 'def ipv4: (type == "string") and (split(".") | length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and (tonumber <= 255)));
-    (keys == ["cleanup_phase","generation","local_ip","peer_ip","restored_at","state","version"]) and
-    (.local_ip | ipv4) and (.peer_ip | ipv4) and .version == 1 and .state == "STANDALONE" and .cleanup_phase == "runtime-finalized" and
-    (.generation | test("^[0-9a-fA-F-]{36}$")) and (.restored_at | length >= 10) and
-    (.local_ip != .peer_ip)' "$dir/standalone" >/dev/null &&
-    jq -e '.state == "STANDALONE" and (.updated_at | type == "string" and length > 0)' "$dir/state.json" >/dev/null
-}
-
-function check_jdmc_legacy_ha() {
-  local state=$1 dir unit marker cfg config_path cli="$JDMC_INSTALL_DIR/current/bin/cfgcli" has_probe=false
-  local -a state_dirs=("$state/ha" "$(get_legacy_kotl_data_dir)/ha")
-  if [[ -x "$cli" ]] && "$cli" help 2>&1 | grep -Fq 'check previous-ha'; then
-    has_probe=true
-    for cfg in "$state/jdmc.yaml" "$JDMC_INSTALL_DIR/jdmc.yaml" "$JDMC_LEGACY_INSTALL_DIR/kotl.yaml"; do
-      [[ -f "$cfg" ]] || continue
-      config_path=$("$cli" get ha-config-path <"$cfg") || return 1
-      [[ -n "$config_path" ]] || continue
-      if [[ "$config_path" != /* ]]; then
-        case "$cfg" in
-          */kotl.yaml) config_path="$JDMC_LEGACY_INSTALL_DIR/$config_path" ;;
-          *) config_path="$JDMC_INSTALL_DIR/$config_path" ;;
-        esac
-      fi
-      state_dirs+=("$(dirname -- "$config_path")")
-    done
-  fi
-  for dir in "${state_dirs[@]}"; do
-    jdmc_path_exists "$dir" || continue
-    if [[ "$has_probe" == true ]]; then
-      "$cli" check previous-ha "$dir" || return 1
-      continue
-    fi
-    for marker in installed activated generation activation.in-progress startup-fence lifecycle/install-backup maintenance.json redeploy.json retired-safe standalone-prepare standalone-recovery.json rollback-terminal.json filesync-initial-pull.json standby-database-staging.json promotion-continuation.json activation-sync-terminal.json rejoin-terminal.json filesync-rejoin-pull.json postgresql-rebuild.json mysql-rebuild.json mysql-reinitialize.json peer-retirement-maintenance.json postgresql-retirement-sync.json postgresql-sync-recovery-intent.json filesync-recovery-intent.json; do
-      if jdmc_path_exists "$dir/$marker"; then
-        log_error "The previous JDMC HA deployment still controls this node ($marker). Retire it using the installed release."
-        return 1
-      fi
-    done
-    if jdmc_path_exists "$dir/standalone" && ! jdmc_retirement_complete "$dir"; then
-      log_error "The previous JDMC HA deployment has an unfinished standalone transition at $dir."
-      return 1
-    fi
-  done
-  local -a dirs
-  IFS=: read -r -a dirs <<< "$JDMC_SYSTEMD_DIRS"
-  for dir in "${dirs[@]}"; do
-    for unit in "$dir"/{jdmc,kotl}-ha-*.{service,timer} "$dir"/*.service.d/{jdmc,kotl}-ha*.conf; do
-      if jdmc_path_exists "$unit"; then
-        log_error "Legacy HA integration is present ($unit). Retire it before replacing or removing JDMC."
-        return 1
-      fi
-    done
-  done
-}
-
 # Called before package replacement or removal; just saving a config owns no VIP.
 function check_jdmc_ha_transition() {
   local state marker
   state=$(get_current_jdmc_data_dir) || return 1
-  check_jdmc_legacy_ha "$state" || return 1
-  if [[ "$(get_config_or_env HA_MODE 0)" == 1 ]]; then
-    log_error "This deployment has HA_MODE=1. Complete its existing HA transition before replacing or removing JDMC."
-    return 1
-  fi
-  for marker in handoff.json vrrp-enabled.json handoff-promoting.json handoff-follower.json redis-config-commit.json; do
-    if jdmc_path_exists "$state/ha/$marker"; then
+  for marker in setup.json handoff.json vrrp-enabled.json handoff-promoting.json handoff-follower.json redis-config-commit.json; do
+    if jdmc_path_exists "$state/ha-state/$marker"; then
       log_error "JDMC HA still controls this node ($marker). Finish its handoff or leave the election before changing the deployment."
       return 1
     fi
@@ -336,12 +263,6 @@ function check_jdmc_deployment() {
   for marker in data/packages/program-active data/packages/patches/active; do
     if jdmc_path_exists "$state/management/$marker"; then
       log_error "Complete the current JDMC package operation before switching this node ($marker)."
-      return 1
-    fi
-  done
-  for marker in handoff.json vrrp-enabled.json handoff-promoting.json handoff-follower.json redis-config-commit.json; do
-    if jdmc_path_exists "$state/management/ha/$marker"; then
-      log_error "The container HA deployment still controls this node ($marker). Retire its election and finish its handoff before switching to the host service."
       return 1
     fi
   done
@@ -632,7 +553,6 @@ function deploy_jdmc() (
   for entry in bin/jdmc bin/cfgcli license/fit2license configs/jdmc.yaml systemd/jdmc.service scripts/install.sh scripts/upgrade.sh scripts/import_host_state.sh scripts/migrate_legacy.sh scripts/host_package.sh; do
     [[ -s "$staging/$entry" && ! -L "$staging/$entry" ]] || { log_error "Missing JDMC host package file: $entry"; return 1; }
   done
-  if jdmc_path_exists "$staging/ha"; then log_error "This JDMC package uses the retired HA toolkit."; return 1; fi
   configure_jdmc "$cid" || return 1
   if [[ -n "$cid" ]]; then retire_jdmc_container "$state" "$cid" || return 1; fi
   export JUMPSERVER_VOLUME_DIR

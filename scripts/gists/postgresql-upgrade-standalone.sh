@@ -3,7 +3,7 @@
 # shellcheck disable=SC2034
 
 postgresql_upgrade_is_internal() {
-  [[ "$(get_config DB_ENGINE)" == postgresql && "$(get_config DB_HOST)" == postgresql && "$(get_config HA_MODE)" != 1 ]]
+  [[ "$(get_config DB_ENGINE)" == postgresql && "$(get_config DB_HOST)" == postgresql ]]
 }
 
 postgresql_upgrade_pending() {

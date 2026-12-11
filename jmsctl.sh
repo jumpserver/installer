@@ -301,13 +301,12 @@ function check_ha_handoff() {
   case "$action" in
     status|tail|help|h|-h|--help|version|show_services|check_update) return 0 ;;
   esac
-  can_manage_existing_jdmc || [[ -d "$state/ha" ]] || return 0
+  can_manage_existing_jdmc || [[ -d "$state/ha-state" ]] || return 0
   reserve_jdmc_writers || return 1
   case "$action" in
     install|upgrade|uninstall) check_jdmc_ha_transition || return 1 ;;
-    *) check_jdmc_legacy_ha "$state" || return 1 ;;
   esac
-  jdmc_path_exists "$state/ha/handoff.json" || return 0
+  jdmc_path_exists "$state/ha-state/handoff.json" || return 0
   if [[ "$action" == restart ]]; then
     # Do not carry the shared installer lock into the exclusive HA worker.
     # The worker re-reads the enrollment after acquiring the writer lock.
@@ -342,7 +341,7 @@ function main() {
     if [[ "$action" == restart ]]; then
       local state
       state=$(get_current_jdmc_data_dir) || return 1
-      if jdmc_path_exists "$state/ha/handoff.json"; then
+      if jdmc_path_exists "$state/ha-state/handoff.json"; then
         [[ $# == 2 && "$JDMC_SERVICE_NAME" == jdmc.service ]] || return 2
         is_jdmc_enabled || return 1
         "$JDMC_INSTALL_DIR/jdmc" -config "$JDMC_INSTALL_DIR/jdmc.yaml" -ha-restart-manager

@@ -207,7 +207,7 @@ sudo ./jmsctl.sh upgrade
 
 ### 升级时的数据库备份
 
-使用外置 MySQL 或 PostgreSQL 且未启用 `HA_MODE=1` 时，备份客户端镜像缺失、加载或拉取失败只会输出警告，升级会继续到备份步骤。本地没有可用的客户端镜像时跳过备份；镜像可用时正常尝试备份。内置数据库和应用必需镜像仍必须准备成功。
+使用外置 MySQL 或 PostgreSQL  时，备份客户端镜像缺失、加载或拉取失败只会输出警告，升级会继续到备份步骤。本地没有可用的客户端镜像时跳过备份；镜像可用时正常尝试备份。内置数据库和应用必需镜像仍必须准备成功。
 
 所有数据库备份都失败时，安装器会提示：
 
@@ -227,7 +227,7 @@ SKIP_BACKUP_DB=1 ./jmsctl.sh upgrade
 
 表结构迁移仍由 Core 连接数据库执行。单独执行 `backup_db` 失败仍返回非零状态，不会触发升级确认。此流程不改变备份客户端版本，PostgreSQL 客户端与服务端版本不兼容时仍可能备份失败。`SKIP_BACKUP_DB` 通过命令环境传入，不是 `config.txt` 配置项。
 
-内置 PostgreSQL 10 到 17 会在同一次维护中迁移到 PostgreSQL 18。迁移流程、空间要求、定制配置和 JDMC 主备协调见 [PostgreSQL 18 迁移](../docs/zh-hans/postgresql-18-upgrade.md)。
+内置 PostgreSQL 10 到 17 会在同一次维护中迁移到 PostgreSQL 18。迁移流程、空间要求、定制配置和 JDMC HA 升级限制见 [PostgreSQL 18 迁移](../docs/zh-hans/postgresql-18-upgrade.md)。
 
 安装或升级不再创建 `/opt/jumpserver/data` 到宿主机数据目录的软链接；已有链接、目录和备份保持原状。配置文件、历史数据迁移及当前安装器路径使用的其他软链接保留。
 

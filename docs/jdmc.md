@@ -16,7 +16,7 @@ Manage the service with `./jmsctl.sh start jdmc`, `restart jdmc`, `stop jdmc`, `
 
 ## Data and upgrades
 
-JDMC data lives in the sibling `jdmc` directory next to `VOLUME_DIR`. When switching from a standalone container, the installer validates the host package and the mounted data paths, stops the old runtime and removes it after systemd starts the new service. Dedicated backup storage stays in place. Finish any container HA handoff and leave the VIP election before switching. Administer VIP election and primary/standby handoff from the HA page of the host JDMC service. Retire any earlier script-managed HA before switching.
+JDMC data lives in the sibling `jdmc` directory next to `VOLUME_DIR`. When switching from a standalone container, the installer validates the host package and the mounted data paths, stops the old runtime and removes it after systemd starts the new service. Dedicated backup storage stays in place. Administer VIP election and primary/standby handoff from the HA page of the host JDMC service.
 
 ## Service preparation
 
