@@ -11,10 +11,11 @@ cp "${TEST_ROOT}/config-example.txt" "${test_dir}/config.txt"
 . "${TEST_ROOT}/scripts/3_load_images.sh"
 
 set_config VOLUME_DIR "${test_dir}/volume"
+# A retired HA flag in config.txt must not change which database images are required.
+set_config HA_MODE 1
 set_config DB_ENGINE mysql
 set_config DB_HOST db.example.test
 set_config DB_IMAGE mariadb:10.6
-set_config HA_MODE 0
 export USE_XPACK=0 OFFLINE_IMAGE_SERVICES=core
 export VAULT_ENABLED=false SSH_CA_ENABLED=false
 export IMAGE_PULL_POLICY=Always BUILD_ARCH=x86_64
@@ -172,11 +173,6 @@ set_config DB_IMAGE mysql:8.0
 assert_db_image_required mysql:8.0
 set_config DB_IMAGE mariadb:10.6
 
-set_config DB_HOST db.example.test
-set_config HA_MODE 1
-assert_db_image_required mariadb:10.6
-set_config HA_MODE 0
-
 set_config DB_HOST ''
 assert_db_image_required mariadb:10.6
 set_config DB_HOST postgresql
@@ -184,10 +180,7 @@ assert_db_image_required mariadb:10.6
 set_config DB_ENGINE postgresql
 assert_db_image_required postgres:18.7-trixie
 set_config DB_HOST db.example.test
-set_config HA_MODE 1
-assert_db_image_required postgres:18.7-trixie
-set_config HA_MODE 0
-printf 'PASS: internal MySQL/PostgreSQL databases, HA, and missing hosts retain required image checks during upgrade\n'
+printf 'PASS: internal MySQL/PostgreSQL databases and missing hosts retain required image checks during upgrade\n'
 
 # External PostgreSQL shares the same optional backup-client behavior.
 : >"${docker_calls}"

@@ -207,7 +207,7 @@ In Enterprise Edition, the bundled Razor image runs RDP, the Magnus database pro
 
 ### Database backup during upgrade
 
-When an external MySQL or PostgreSQL database is used without `HA_MODE=1`, a missing, unloadable, or unpullable backup client image only produces a warning, and the upgrade continues to the backup step. If no usable client image exists locally, the backup is skipped; if an image is available, the installer attempts the backup normally. Built-in databases and required application images must still be prepared successfully.
+When an external MySQL or PostgreSQL database is used, a missing, unloadable, or unpullable backup client image only produces a warning, and the upgrade continues to the backup step. If no usable client image exists locally, the backup is skipped; if an image is available, the installer attempts the backup normally. Built-in databases and required application images must still be prepared successfully.
 
 If every database backup attempt fails, the installer prompts:
 
@@ -227,7 +227,7 @@ SKIP_BACKUP_DB=1 ./jmsctl.sh upgrade
 
 Schema migration is still performed by Core against the database. A standalone `backup_db` failure still returns a non-zero status and does not trigger the upgrade prompt. This flow does not change backup client versions, so a backup may still fail when the PostgreSQL client and server versions are incompatible. `SKIP_BACKUP_DB` is passed through the command environment, not set in `config.txt`.
 
-Built-in PostgreSQL versions 10 through 17 are migrated to PostgreSQL 18 during the same maintenance window. See [PostgreSQL 18 migration](docs/postgresql-18-upgrade.md) for the migration flow, disk requirements, custom configurations, and JDMC HA coordination.
+Built-in PostgreSQL versions 10 through 17 are migrated to PostgreSQL 18 during the same maintenance window. See [PostgreSQL 18 migration](docs/postgresql-18-upgrade.md) for the migration flow, disk requirements, custom configurations, and the JDMC HA upgrade restriction.
 
 The installer no longer creates a symlink from `/opt/jumpserver/data` to the host data directory on install or upgrade; existing links, directories, and backups stay as they are. Other symlinks used by configuration files, historical data migration, and current installer paths are preserved.
 

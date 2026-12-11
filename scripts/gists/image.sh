@@ -14,7 +14,7 @@ function is_external_db_image() {
 
   db_host=$(get_config DB_HOST)
   [[ -n "${db_host}" && "${db_host}" != "mysql" &&
-    "${db_host}" != "postgresql" && "$(get_config HA_MODE)" != "1" ]]
+    "${db_host}" != "postgresql" ]]
 }
 
 function should_skip_external_db_image() {
@@ -119,7 +119,7 @@ function get_image_mappings() {
     emit_image_mapping "${db_image}" "${db_image}"
   fi
   if [[ "${POSTGRESQL_MAJOR_UPGRADE:-0}" == 1 && "$(get_config DB_ENGINE)" == postgresql &&
-    ( "$(get_config DB_HOST)" == postgresql || "$(get_config HA_MODE)" == 1 ) && "${db_image}" != postgres:18.7-trixie ]]; then
+    "$(get_config DB_HOST)" == postgresql && "${db_image}" != postgres:18.7-trixie ]]; then
     emit_image_mapping postgres:18.7-trixie postgres:18.7-trixie
   fi
 

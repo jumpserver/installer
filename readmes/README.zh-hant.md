@@ -207,7 +207,7 @@ sudo ./jmsctl.sh upgrade
 
 ### 升級時的資料庫備份
 
-使用外置 MySQL 或 PostgreSQL 且未啟用 `HA_MODE=1` 時，備份客戶端鏡像缺少、載入或拉取失敗只會輸出警告，升級會繼續到備份步驟。本機沒有可用的客戶端鏡像時跳過備份；鏡像可用時正常嘗試備份。內建資料庫和應用程式必需鏡像仍必須準備成功。
+使用外置 MySQL 或 PostgreSQL  時，備份客戶端鏡像缺少、載入或拉取失敗只會輸出警告，升級會繼續到備份步驟。本機沒有可用的客戶端鏡像時跳過備份；鏡像可用時正常嘗試備份。內建資料庫和應用程式必需鏡像仍必須準備成功。
 
 所有資料庫備份都失敗時，安裝器會提示：
 
@@ -227,7 +227,7 @@ SKIP_BACKUP_DB=1 ./jmsctl.sh upgrade
 
 資料表結構遷移仍由 Core 連線資料庫執行。單獨執行 `backup_db` 失敗仍傳回非零狀態，不會觸發升級確認。此流程不改變備份客戶端版本，PostgreSQL 客戶端與伺服器版本不相容時仍可能備份失敗。`SKIP_BACKUP_DB` 透過命令環境傳入，不是 `config.txt` 設定項。
 
-內建 PostgreSQL 10 到 17 會在同一次維護中遷移到 PostgreSQL 18。遷移流程、空間需求、自訂設定和 JDMC 主備協調見 [PostgreSQL 18 遷移](../docs/zh-hant/postgresql-18-upgrade.md)。
+內建 PostgreSQL 10 到 17 會在同一次維護中遷移到 PostgreSQL 18。遷移流程、空間需求、自訂設定和 JDMC HA 升級限制見 [PostgreSQL 18 遷移](../docs/zh-hant/postgresql-18-upgrade.md)。
 
 安裝或升級不再建立 `/opt/jumpserver/data` 到主機資料目錄的符號連結；既有連結、目錄和備份保持原狀。設定檔、歷史資料遷移及目前安裝器路徑使用的其他符號連結會保留。
 

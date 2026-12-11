@@ -12,7 +12,6 @@ cp "${TEST_ROOT}/config-example.txt" "${test_dir}/config.txt"
 
 set_config VOLUME_DIR "${test_dir}/volume"
 set_config DB_HOST db.example.test
-set_config HA_MODE 0
 unset SKIP_BACKUP_DB
 export AUTO_INSTALL=0
 SCRIPT_DIR="${test_dir}/scripts"
@@ -105,20 +104,13 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'Skip database backup'
 unset SKIP_BACKUP_DB
 printf 'PASS: legacy MySQL configurations and explicit backup skipping remain supported\n'
 
-# The same confirmation applies to built-in databases and HA backup failures.
+# Built-in databases require confirmation when their backup fails.
 for selected_db_image in mariadb:10.6 postgres:18.7-trixie; do
   select_database "${selected_db_image}"
-  for deployment in internal ha; do
-    set_config HA_MODE 0
-    set_config DB_HOST "$(get_config DB_ENGINE)"
-    if [[ "${deployment}" == ha ]]; then
-      set_config DB_HOST db.example.test
-      set_config HA_MODE 1
-    fi
-    assert_backup_choices backup
-  done
+  set_config DB_HOST "$(get_config DB_ENGINE)"
+  assert_backup_choices backup
 done
-printf 'PASS: built-in and HA database backup failures use the same confirmation\n'
+printf 'PASS: built-in database backup failures require confirmation\n'
 
 # Exercise the real upgrade entry point, input handler, and image loader together.
 # Host changes and database operations are mocked at their boundaries.
@@ -140,7 +132,6 @@ EOF
 export USE_XPACK=0 OFFLINE_IMAGE_SERVICES=core
 export VAULT_ENABLED=false SSH_CA_ENABLED=false
 set_config DB_HOST db.example.test
-set_config HA_MODE 0
 PROJECT_DIR=${test_dir}
 BASE_DIR=${SCRIPT_DIR}
 write_upgrade_recovery_state() { :; }

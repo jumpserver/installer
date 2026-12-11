@@ -44,8 +44,4 @@ Automatic migration requires a verifiable administrator account, standard data p
 
 ## JDMC HA
 
-JDMC HA is coordinated across two nodes: stop business traffic and leader election, migrate the primary database, rebuild the PostgreSQL 18 standby, and verify streaming replication, synchronous commit, and startup write isolation. The installer then updates the application and exits maintenance mode.
-
-Both JDMC nodes must support this migration before it starts. A new full upgrade package declares `maintenance-pg18-v1`; older JDMC versions reject that package so the database migration cannot be skipped. `pg_rewind` does not perform a database major-version migration.
-
-See the PostgreSQL documentation for [upgrading](https://www.postgresql.org/docs/18/upgrading.html) and [primary/standby requirements](https://www.postgresql.org/docs/18/warm-standby.html).
+The installer runs this migration on standalone nodes. While JDMC HA controls a node, the installer blocks the upgrade. Complete the HA split before upgrading.

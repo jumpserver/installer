@@ -55,7 +55,7 @@ function get_db_images_file() {
 function get_internal_postgresql_data_version() {
   local volume_dir version_file data_version
   [[ "$(get_config DB_ENGINE)" == "postgresql" ]] || return 0
-  [[ "$(get_config DB_HOST)" == "postgresql" || "$(get_config HA_MODE)" == "1" ]] || return 0
+  [[ "$(get_config DB_HOST)" == "postgresql" ]] || return 0
   volume_dir=$(get_config VOLUME_DIR)
   [[ -n "${volume_dir}" ]] || return 0
   version_file="${volume_dir}/postgresql/data/PG_VERSION"
@@ -132,8 +132,7 @@ function get_postgresql_compose_files() {
 function prepare_postgresql_parent_directory() {
   # The shared Compose now binds PGDATA's parent even while using an old image.
   # Allow the container's postgres UID to traverse it without opening PGDATA.
-  # Existing HA mounts and permissions are changed only by coordinated cutover.
-  [[ "$(get_config DB_HOST)" == postgresql && "$(get_config HA_MODE)" != 1 ]] || return 0
+  [[ "$(get_config DB_HOST)" == postgresql ]] || return 0
   local volume_dir parent mode
   volume_dir=$(get_config VOLUME_DIR)
   [[ -n "${volume_dir}" ]] || return 0
@@ -218,7 +217,6 @@ function get_docker_compose_services() {
   use_es=$(get_config USE_ES)
   use_minio=$(get_config USE_MINIO)
   use_loki=$(get_config USE_LOKI)
-  ha_mode=$(get_config HA_MODE)
   use_xpack=$(get_config_or_env USE_XPACK)
   services=$(get_enabled_services)
 
@@ -226,13 +224,13 @@ function get_docker_compose_services() {
     info=(get_db_info)
     case "${db_engine}" in
       mysql)
-        [[ "${db_host}" == "mysql" || "${ha_mode}" == "1" ]] && services+=" mysql"
+        [[ "${db_host}" == "mysql" ]] && services+=" mysql"
         ;;
       postgresql)
-        [[ "${db_host}" == "postgresql" || "${ha_mode}" == "1" ]] && services+=" postgresql"
+        [[ "${db_host}" == "postgresql" ]] && services+=" postgresql"
         ;;
     esac
-    [[ "${redis_host}" == "redis" || "${ha_mode}" == "1" || -n "${redis_expose_port}" ]] && services+=" redis"
+    [[ "${redis_host}" == "redis" || -n "${redis_expose_port}" ]] && services+=" redis"
   fi
 
   [[ "${use_es}" == "1" ]] && services+=" es"
@@ -501,7 +499,6 @@ function get_db_compose_yml() {
   target=${1:-"all"}
   db_host=$(get_config DB_HOST)
   redis_host=$(get_config REDIS_HOST)
-  ha_mode=$(get_config HA_MODE)
   db_images_file=$(get_db_info "file") || return 1
   redis_expose_port=$(get_config REDIS_EXPOSE_PORT)
 
@@ -511,13 +508,13 @@ function get_db_compose_yml() {
 
   cmd=""
   if [[ "${target}" == "all" || "${target}" == "db" ]]; then
-      if [[ "${db_host}" == "mysql" || "${db_host}" == "postgresql" || "${ha_mode}" == "1" ]]; then
+      if [[ "${db_host}" == "mysql" || "${db_host}" == "postgresql" ]]; then
         db_images_file=$(get_db_images_file) || return 1
         cmd+=" -f ${db_images_file}"
       fi
   fi
   if [[ "${target}" == "all" || "${target}" == "redis" ]]; then
-    if [[ "${redis_host}" == "redis" || "${ha_mode}" == "1" || -n "${redis_expose_port}" ]]; then
+    if [[ "${redis_host}" == "redis" || -n "${redis_expose_port}" ]]; then
       cmd+=" -f compose/redis.yml"
       if [[ -n "${redis_expose_port}" ]]; then
         cmd+=" -f compose/redis.port.yml"

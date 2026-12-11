@@ -126,9 +126,8 @@ function migrate_internal_mysql_root_password() {
     done
     [[ "${duplicate}" == "1" ]] || root_candidates+=("${candidate}")
   done
-  # Only a legacy standalone root login shared DB_PASSWORD. Application and
-  # HA accounts never supply a fallback administrator credential.
-  if [[ "${user}" == [Rr][Oo][Oo][Tt] && "$(get_config HA_MODE)" != "1" ]]; then
+  # A legacy built-in root login may have used DB_PASSWORD.
+  if [[ "${user}" == [Rr][Oo][Oo][Tt] ]]; then
     candidate=$(get_config DB_PASSWORD)
     if [[ -n "${candidate}" && "${candidate}" != *$'\n'* && "${candidate}" != *$'\r'* ]]; then
       root_candidates+=("${candidate}")
@@ -188,7 +187,6 @@ function migrate_internal_mysql_business_account() {
   host=$(get_config DB_HOST)
   [[ "${engine}" == [Mm][Yy][Ss][Qq][Ll] && "${host}" == "mysql" ]] || return 0
 
-  [[ "$(get_config HA_MODE)" != "1" ]] || return 0
   user=$(get_config DB_USER)
   [[ "${user}" == [Rr][Oo][Oo][Tt] ]] || return 0
 
