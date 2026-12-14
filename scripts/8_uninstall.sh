@@ -154,9 +154,11 @@ function remove_jumpserver() {
       log_error "Docker is unavailable; cannot remove JumpServer images"
       return 1
     fi
+    if [[ -z "${images}" ]]; then
+      log_warn "No JumpServer images found for cleanup, skipping"
+    fi
     for image in ${images}; do
-      docker rmi "${image}" || failed=1
-      echo
+      remove_local_image "${image}" || failed=1
     done
   fi
   if [[ "${failed}" != "0" ]]; then

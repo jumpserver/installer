@@ -71,6 +71,45 @@ printf 'PASS: JDMC main service integration is removed\n'
 )
 printf 'PASS: uninstall retires merged services before deleting their bind-mounted data\n'
 
+(
+  get_images() { echo 'mariadb:10.6 jumpserver/core:dev jumpserver/web:dev'; }
+  read_from_input() {
+    confirm=n
+    if [[ "$2" == *"$(gettext 'Do you need to clean up the Docker image')"* ]]; then
+      confirm=y
+    fi
+  }
+  docker() {
+    case "$*" in
+      'rmi mariadb:10.6')
+        echo 'Error response from daemon: No such image: mariadb:10.6' >&2
+        return 1 ;;
+      'rmi jumpserver/core:dev')
+        if [[ -n "${docker_error}" ]]; then
+          echo "${docker_error}" >&2
+          return 1
+        fi ;;
+      'rmi jumpserver/web:dev') echo 'Deleted: web-id' ;;
+      *) fail "unexpected docker command: $*" ;;
+    esac
+  }
+
+  docker_error=''
+  output=$(remove_jumpserver 2>&1) || fail "missing image should be harmless: ${output}"
+  [[ "${output}" != *'No such image'* ]] || fail 'missing image should not emit a Docker error'
+  assert_contains "${output}" 'Image not found, skipping: mariadb:10.6'
+  assert_contains "${output}" 'Deleted: web-id'
+  for docker_error in 'conflict: image is in use' 'Cannot connect to the Docker daemon'; do
+    if output=$(remove_jumpserver 2>&1); then fail 'image removal errors must propagate'; fi
+    assert_contains "${output}" "jumpserver/core:dev: ${docker_error}"
+    assert_contains "${output}" 'Deleted: web-id' 'cleanup must continue after an error'
+  done
+  get_images() { :; }
+  output=$(remove_jumpserver 2>&1)
+  assert_contains "${output}" 'No JumpServer images found for cleanup'
+)
+printf 'PASS: uninstall tolerates absent images and reports real removal errors\n'
+
 calls=()
 echo_yellow() { :; }
 prepare_jdmc_uninstall() { calls+=(retire); }

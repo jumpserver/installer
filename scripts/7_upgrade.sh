@@ -555,7 +555,7 @@ function db_migrations() {
 
 function clean_images() {
   local previous_version=$1 to_version=$2 namespace images image old_tag new_tag confirm=y
-  local override pinned_tags= jdmc_warning=${3:-}
+  local override pinned_tags= jdmc_warning=${3:-} failed=0
   local -a old_images=()
 
   if [[ -z "${to_version}" || -z "${previous_version}" ]]; then
@@ -590,10 +590,16 @@ function clean_images() {
     old_images+=("${image}")
   done <<<"${images}"
 
-  (( ${#old_images[@]} > 0 )) || return 0
+  if (( ${#old_images[@]} == 0 )); then
+    log_warn "No images eligible for cleanup in ${namespace} for version ${previous_version}, skipping"
+    return 0
+  fi
   read_from_input confirm "$(gettext 'Do you need to clean up the old version image')?" "y/n" "${confirm}"
   [[ "${confirm}" == "y" ]] || return 0
-  docker rmi -f "${old_images[@]}"
+  for image in "${old_images[@]}"; do
+    remove_local_image "${image}" -f || failed=1
+  done
+  return "${failed}"
 }
 
 function upgrade_docker() {

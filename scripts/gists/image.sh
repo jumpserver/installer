@@ -186,6 +186,27 @@ function get_pull_images() {
   echo "${images[@]}"
 }
 
+function remove_local_image() {
+  local image=$1 output status=0
+  shift
+
+  # The tag can disappear between listing images and confirming cleanup.
+  output=$(docker rmi "$@" "${image}" 2>&1) || status=$?
+  if [[ "${output}" != *$'\n'* ]]; then
+    case "${output}" in
+      "Error response from daemon: No such image: "*|"No such image: "*|"WARNING: No such image: "*)
+        log_warn "Image not found, skipping: ${image}"
+        return 0
+        ;;
+    esac
+  fi
+  if (( status != 0 )); then
+    log_error "Failed to remove image ${image}: ${output:-docker rmi exited with status ${status}}"
+    return 1
+  fi
+  printf '%s\n' "${output}"
+}
+
 function get_images() {
   local source_image target_image exact_source
   local -a images=()
