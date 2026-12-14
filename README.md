@@ -27,6 +27,7 @@ This repository contains the official installer. It prepares the host, installs 
 
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+- [Installation statistics](#installation-statistics)
 - [Ports](#ports)
 - [Management commands](#management-commands)
 - [Configuration](#configuration)
@@ -92,6 +93,12 @@ sudo ./jmsctl.sh start
 
 > [!NOTE]
 > On offline hosts, prepare the image package described in [Offline installation](#offline-installation) before running `install`.
+
+## Installation statistics
+
+JumpServer supports self-hosted deployment and offline installation. By default, each successful online `install` sends one request to `community.fit2cloud.com` to count installations by version. The request parameters are `product=js`, `type=install` and the installed version (`version`). The installer skips this request for offline installations, upgrades and uninstalls. It sends no periodic reports.
+
+To disable the request before installation, set `INSTALLATION_TELEMETRY_ENABLED=false` in `config-example.txt` or, if you already have a `config.txt`, in that file.
 
 ## Ports
 

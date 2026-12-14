@@ -792,7 +792,6 @@ function main() {
     log_error "Upgrade applied, but standalone container cleanup failed; retry the upgrade"
     exit 1
   }
-  installation_log "upgrade"
 
   echo_yellow "\n8. $(gettext 'Cleanup Image')"
   clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"

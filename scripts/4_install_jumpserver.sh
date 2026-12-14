@@ -116,7 +116,7 @@ function main() {
     log_error "Failed to update CURRENT_VERSION"
     exit 1
   fi
-  installation_log "install"
+  report_install_version
   post_install "./jmsctl.sh start"
 }
 

@@ -147,7 +147,7 @@ complete_internal_postgresql_upgrade() {
 ensure_current_installer_link() { :; }
 STATIC_ENV="${test_dir}/static.env"
 cp "${TEST_ROOT}/static.env" "${STATIC_ENV}"
-installation_log() { printf 'success\n' >>"${BACKUP_EVENTS}"; }
+report_install_version() { printf 'telemetry\n' >>"${BACKUP_EVENTS}"; }
 
 # Start after database cutover with the original writer snapshot. Exercise the
 # upgrade commit, EXIT cleanup and application recovery on two separate runs.
@@ -237,7 +237,7 @@ EOF
       [[ -z "${installed_db_image}" ]] || expected_events=$'backup\n'
       if [[ "${response}" == y ]]; then
         assert_eq 0 "${status}"
-        expected_events+=$'migrations\nsuccess'
+        expected_events+=$'migrations'
         assert_eq "${VERSION}" "$(get_config CURRENT_VERSION)"
       else
         assert_eq 1 "${status}"
@@ -260,7 +260,7 @@ timeout_started=${SECONDS}
 (main) <&3 >"${test_dir}/upgrade.log" 2>&1
 exec 3>&-
 (( SECONDS - timeout_started >= 29 )) || fail 'upgrade must wait for the configured timeout'
-assert_eq $'migrations\nsuccess' "$(cat "${BACKUP_EVENTS}")"
+assert_eq $'migrations' "$(cat "${BACKUP_EVENTS}")"
 assert_contains "$(cat "${test_dir}/upgrade.log")" 'Input timed out; using default: y'
 printf 'PASS: unanswered backup confirmation waits 30 seconds and then completes the upgrade\n'
 
@@ -296,7 +296,7 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
       (( SECONDS - auto_started < 30 )) || fail 'JDMC unattended upgrades must not wait for backup confirmation'
       expected_events=$'jdmc-deploy\n'
       [[ -z "${installed_db_image}" ]] || expected_events+=$'backup\n'
-      expected_events+=$'stop\nmigrations\nremove\nsuccess'
+      expected_events+=$'stop\nmigrations\nremove'
       expected_events+=$'\n'"rmi -f ${listed_image}"
       assert_eq "${expected_events}" "$(cat "${BACKUP_EVENTS}")"
       assert_eq "${VERSION}" "$(get_config CURRENT_VERSION)"
@@ -308,7 +308,7 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
   set_config CURRENT_VERSION v3.10.21
   : >"${BACKUP_EVENTS}"
   (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1
-  assert_eq $'jdmc-deploy\nbackup\nstop\nmigrations\nremove\nsuccess\n'"rmi -f ${listed_image}" "$(cat "${BACKUP_EVENTS}")"
+  assert_eq $'jdmc-deploy\nbackup\nstop\nmigrations\nremove\n'"rmi -f ${listed_image}" "$(cat "${BACKUP_EVENTS}")"
   assert_eq "${VERSION}" "$(get_config CURRENT_VERSION)"
   assert_contains "$(cat "${test_dir}/jdmc-upgrade.log")" 'JDMC deployment failed'
 
@@ -317,7 +317,7 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
   set_config CURRENT_VERSION v3.10.21
   : >"${BACKUP_EVENTS}"
   (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1
-  assert_eq $'backup\nstop\nmigrations\nremove\nsuccess\n'"rmi -f ${listed_image}" "$(cat "${BACKUP_EVENTS}")"
+  assert_eq $'backup\nstop\nmigrations\nremove\n'"rmi -f ${listed_image}" "$(cat "${BACKUP_EVENTS}")"
   assert_contains "$(cat "${test_dir}/jdmc-upgrade.log")" 'JDMC image unavailable'
 )
 printf 'PASS: unattended EE upgrades deploy JDMC before backup and warn on JDMC failures\n'

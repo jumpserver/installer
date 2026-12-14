@@ -186,7 +186,6 @@ function main() {
       return 1
     }
   fi
-  installation_log "uninstall" || true
   remove_jumpserver "${include_jdmc}" || return 1
   remove_compose || return 1
   remove_docker || return 1
