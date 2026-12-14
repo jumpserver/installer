@@ -235,7 +235,11 @@ printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component c
     printf '%s\n' "$*" >>"${calls}"
     case "$1" in
       images) printf '%s\n' "${images_on_host[@]}" ;;
-      rmi) : ;;
+      rmi)
+        if [[ "$3" == "${vanished_image:-}" ]]; then
+          echo "Error response from daemon: No such image: $3" >&2
+          return 1
+        fi ;;
       *) fail "unexpected Docker command: $*" ;;
     esac
     [[ "$1" != "${fail_action:-}" ]]
@@ -247,7 +251,7 @@ printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component c
   )
   list_call='images --format {{.Repository}}:{{.Tag}}'
   clean_images v5.1.1 v5.1.10 <<<y
-  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1 ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
+  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1"$'\n'"rmi -f ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
 
   : >"${calls}"
   clean_images v5.1.1 v5.1.10 <<<n
@@ -261,10 +265,23 @@ printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component c
   assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1-ce" "$(cat "${calls}")" 'edition changes must preserve the shared executor tag'
   : >"${calls}"
   clean_images v5.1.1-ce v5.1.10-ce <<<y
-  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1-ce ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
+  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1-ce"$'\n'"rmi -f ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
+  : >"${calls}"
+  vanished_image="${ns}/core:v5.1.1-ce"
+  output=$(clean_images v5.1.1-ce v5.1.10-ce <<<y 2>&1)
+  assert_contains "${output}" "Image not found, skipping: ${vanished_image}"
+  assert_contains "$(cat "${calls}")" "rmi -f ${ns}/ansible-executor:v5.1.1"
+  unset vanished_image
+
   for fail_action in images rmi; do
     if clean_images v5.1.1-ce v5.1.10-ce <<<y; then fail "ignored docker ${fail_action} failure"; fi
   done
+  unset fail_action
+  : >"${calls}"
+  images_on_host=('mariadb:10.6' "${ns}/core:v5.1.10-ce")
+  output=$(clean_images v5.1.1-ce v5.1.10-ce </dev/null 2>&1)
+  assert_contains "${output}" "No images eligible for cleanup in ${ns} for version v5.1.1-ce"
+  assert_eq "${list_call}" "$(cat "${calls}")"
 )
 printf 'PASS: old image cleanup respects exact tags, namespaces and confirmation\n'
 
