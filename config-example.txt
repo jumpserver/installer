@@ -254,7 +254,9 @@ CURRENT_VERSION=
 # healthy during installation, upgrade, backup, and restore.
 CONTAINER_HEALTH_TIMEOUT=300
 
-# Anonymous installation lifecycle telemetry. Set to false to disable it.
+# Count installations by version. Each successful online install sends only
+# product=js, type=install and version to community.fit2cloud.com.
+# Set to false to disable. Offline installs, upgrades and uninstalls skip this request.
 INSTALLATION_TELEMETRY_ENABLED=true
 
 ################################ OpenBao Configuration ################################

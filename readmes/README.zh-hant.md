@@ -27,6 +27,7 @@ JumpServer 是開源的堡壘機與特權存取管理（PAM）平台，為 SSH�
 
 - [環境要求](#環境要求)
 - [快速開始](#快速開始)
+- [安裝統計](#安裝統計)
 - [連接埠](#連接埠)
 - [管理命令](#管理命令)
 - [設定](#設定)
@@ -92,6 +93,12 @@ sudo ./jmsctl.sh start
 
 > [!NOTE]
 > 離線主機請先依[離線安裝](#離線安裝)準備鏡像包，再執行 `install`。
+
+## 安裝統計
+
+JumpServer 支援獨立部署和離線安裝。預設情況下，每次線上執行 `install` 成功後，安裝程式會向 `community.fit2cloud.com` 傳送一次請求，用於統計各版本的安裝次數。請求參數僅包含產品識別碼（`product=js`）、操作類型（`type=install`）和安裝版本號（`version`）。離線安裝、升級和解除安裝時均略過該請求，安裝程式也不會定期回報。
+
+如需關閉統計，請在安裝前將 `config-example.txt` 中的 `INSTALLATION_TELEMETRY_ENABLED` 設為 `false`。如果已有 `config.txt`，請直接在該檔案中設定。
 
 ## 連接埠
 

@@ -67,7 +67,7 @@ prepare_config() { record_stage prepare; }
 perform_db_migrations() { record_stage migrations; [[ "${FAIL_STAGE}" != migrations ]]; }
 ensure_current_installer_link() { record_stage link; [[ "${FAIL_STAGE}" != link ]]; }
 deploy_jdmc() { record_stage jdmc-deploy; [[ "${FAIL_STAGE}" != jdmc ]]; }
-installation_log() { record_stage "success-$1"; }
+report_install_version() { record_stage "success-install"; }
 stop_disabled_video_worker() { :; }
 prepare_video_worker_volume() { :; }
 prepare_ansible_executor() { :; }

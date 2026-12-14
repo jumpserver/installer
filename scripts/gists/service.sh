@@ -655,8 +655,9 @@ function get_current_version() {
   echo "${current_version}"
 }
 
-function installation_log() {
-  local telemetry_enabled
+# Count successful online installs by version. Never call from upgrade or uninstall.
+function report_install_version() {
+  local telemetry_enabled url
   telemetry_enabled=$(get_config INSTALLATION_TELEMETRY_ENABLED true)
   case "${telemetry_enabled}" in
     0|false|False|FALSE|no|No|NO) return 0 ;;
@@ -664,9 +665,6 @@ function installation_log() {
   if [ -d "${BASE_DIR}/images" ]; then
     return
   fi
-  product=js
-  install_type=$1
-  version=$(get_current_version)
-  url="https://community.fit2cloud.com/installation-analytics?product=${product}&type=${install_type}&version=${version}"
-  curl -fsS --connect-timeout 5 -m 10 "${url}" &>/dev/null
+  url="https://community.fit2cloud.com/installation-analytics?product=js&type=install&version=${VERSION}"
+  curl -fsS --connect-timeout 5 -m 10 "${url}" &>/dev/null || true
 }

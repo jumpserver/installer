@@ -103,3 +103,19 @@ printf 'PASS: disabling video-worker removes only the stale container\n'
 remove_stopped_openbao_init_container
 assert_eq 'container rm jms_openbao_init' "${docker_calls[0]}" 'completed OpenBao init container must be removed'
 printf 'PASS: completed OpenBao initializer is removed after startup\n'
+
+(
+  BASE_DIR="${TEST_TMP_ROOT}/install-stats"
+  VERSION=v5.1.0-ce
+  requests=()
+  curl() { requests+=("${!#}"); return 7; }
+  report_install_version
+  assert_eq 'https://community.fit2cloud.com/installation-analytics?product=js&type=install&version=v5.1.0-ce' "${requests[*]}"
+  mkdir -p "${BASE_DIR}/images"
+  report_install_version
+  rmdir "${BASE_DIR}/images"
+  get_config() { assert_eq INSTALLATION_TELEMETRY_ENABLED "$1"; echo false; }
+  report_install_version
+  assert_eq 1 "${#requests[@]}" 'offline and opted-out installs must skip telemetry'
+)
+printf 'PASS: install statistics are optional and network errors are nonfatal\n'
