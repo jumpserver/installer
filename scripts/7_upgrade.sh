@@ -401,18 +401,6 @@ function update_config_if_need() {
   clean_file
 }
 
-function backup_config() {
-  VOLUME_DIR=$(get_config VOLUME_DIR)
-  BACKUP_DIR="${VOLUME_DIR}/db_backup"
-  CURRENT_VERSION=$(get_config CURRENT_VERSION)
-  backup_config_file="${BACKUP_DIR}/config-${CURRENT_VERSION}-$(date +%F_%T).conf"
-  if [[ ! -d ${BACKUP_DIR} ]]; then
-    mkdir -p "${BACKUP_DIR}" || return 1
-  fi
-  cp "${CONFIG_FILE}" "${backup_config_file}" || return 1
-  echo "$(gettext 'Back up to') ${backup_config_file}"
-}
-
 function persist_installer_version() {
   local tmp_file line
   local replaced=0

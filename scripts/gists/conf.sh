@@ -303,3 +303,16 @@ function prepare_config() {
 
   gen_safe_config >/dev/null
 }
+
+function backup_config() {
+  local volume_dir backup_dir current_version
+  volume_dir=$(get_config VOLUME_DIR)
+  [[ -n "${volume_dir}" ]] || return 1
+  backup_dir="${volume_dir}/db_backup"
+  current_version=$(get_config CURRENT_VERSION)
+  # Upgrade rollback needs the path after this function returns.
+  backup_config_file="${backup_dir}/config-${current_version}-$(date +%F_%T).conf"
+  mkdir -p "${backup_dir}" || return 1
+  (umask 077 && cp "${CONFIG_FILE}" "${backup_config_file}") || return 1
+  echo "$(gettext 'Back up to') ${backup_config_file}"
+}

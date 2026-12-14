@@ -57,6 +57,7 @@ function usage() {
   echo "  prepare [service ...]  Prepare service files and permissions without starting services"
   echo "  prepare --containers <container ...>  Prepare stopped containers using their installed images"
   echo "  load_image        $(gettext 'Loading docker image')"
+  echo "  backup            $(gettext 'Backup Configuration File') + $(gettext 'Backup database')"
   echo "  backup_db         $(gettext 'Backup database')"
   echo "  backup_no_audit   $(gettext 'Backup database without audit data')"
   echo "  backup_audit      $(gettext 'Backup audits tables')"
@@ -414,10 +415,16 @@ function main() {
     stop|down|close|pull|status|tail|raw|cmd|reconfig) run_compose_command "$@" ;;
     video-worker) video-worker ;;
 
-    backup_db|backup_no_audit|backup_audit|restore_db)
+    backup|backup_db|backup_no_audit|backup_audit|restore_db)
       postgresql_upgrade_start_guard || return 1
       case "$action" in
-        backup_db)       bash "${SCRIPT_DIR}/5_db_backup.sh" ;;
+        backup|backup_db)
+          if [[ "$action" == backup ]] && ! backup_config; then
+            log_error "Failed to back up the configuration file"
+            return 1
+          fi
+          bash "${SCRIPT_DIR}/5_db_backup.sh"
+          ;;
         backup_no_audit) bash "${SCRIPT_DIR}/5_db_backup.sh" no_audit ;;
         backup_audit)    bash "${SCRIPT_DIR}/5_db_backup.sh" audit ;;
         restore_db)      bash "${SCRIPT_DIR}/6_db_restore.sh" "$target" ;;
