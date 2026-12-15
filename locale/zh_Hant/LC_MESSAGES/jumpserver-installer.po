@@ -274,9 +274,8 @@ msgid "Docker image ID file is empty"
 msgstr "Docker 映像檔 ID 檔案為空"
 
 #: scripts/3_load_images.sh:35
-#, fuzzy
 msgid "Error loading image"
-msgstr "載入 Docker 映像檔"
+msgstr "載入映像檔失敗"
 
 #: scripts/3_load_images.sh:38
 msgid "Docker image loaded, skipping"
@@ -568,14 +567,12 @@ msgid "Please enter RAZOR PORT"
 msgstr "請輸入 MAGNUS RAZOR 服務埠"
 
 #: scripts/config.sh:107
-#, fuzzy
 msgid "Please enter MAGNUS ORACLE PORT"
-msgstr "請輸入 MAGNUS ORACLE 服務埠範圍"
+msgstr "請輸入 MAGNUS ORACLE 服務埠"
 
 #: scripts/config.sh:112
-#, fuzzy
 msgid "Please enter NEC VNC PORT"
-msgstr "請輸入 KOKO SSH 服務埠"
+msgstr "請輸入 NEC VNC 服務埠"
 
 #: scripts/config.sh:130
 msgid "Please enter SERVER NAME"
