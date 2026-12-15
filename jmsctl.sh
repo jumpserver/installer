@@ -167,6 +167,28 @@ function start_or_restart_jumpserver() {
   ensure_current_installer_link
 }
 
+function down_application_stack() {
+  local compose_cmd=$1 gateway storage enabled
+  local -a applications=()
+  if gateway_enabled; then
+    gateway=$(get_web_gateway) || return 1
+    if [[ "$gateway" == jumpwaf ]]; then
+      storage=$(get_db_compose_yml) || return 1
+      enabled=$(get_enabled_services) || return 1
+      if [[ -n "$storage" && " $enabled " == *" core "* ]]; then
+        # Compose down signals unrelated containers together. The Core workers
+        # still use Redis and the database while finishing their work.
+        read -r -a applications <<<"$enabled" || return 1
+        ${compose_cmd} stop "${applications[@]}" || {
+          log_error "Failed to stop application services. Leaving local storage running."
+          return 1
+        }
+      fi
+    fi
+  fi
+  ${compose_cmd} down -v
+}
+
 function run_compose_command() {
   local command=$1 compose_cmd services service container
   shift
@@ -182,7 +204,7 @@ function run_compose_command() {
       elif [[ -n "$target" ]]; then
         ${compose_cmd} stop "$target" && ${compose_cmd} rm -f "$target"
       else
-        ${compose_cmd} down -v
+        down_application_stack "$compose_cmd"
       fi
       ;;
     close)
@@ -211,7 +233,7 @@ function run_compose_command() {
       fi
       ;;
     reconfig)
-      ${compose_cmd} down -v || return 1
+      down_application_stack "$compose_cmd" || return 1
       bash "${SCRIPT_DIR}/1_config_jumpserver.sh"
       ;;
     pull)

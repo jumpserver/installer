@@ -25,6 +25,8 @@ When the upgrade selects JumpWAF, a failed database backup stops unattended upgr
 
 New backup directories use mode `0700`. Configuration and database exports use `0600`, including compressed files. Existing directories and older files keep their permissions. Check historical backups and adjust backup-agent access if required. A duplicate name stops the export and preserves the existing file.
 
+On a JumpWAF installation with Core and local Redis or a local database, a full stack shutdown first stops the enabled applications together. This keeps storage available while workers finish. If that step fails, inspect the application logs before retrying. The installer will leave storage running. A targeted service stop and `stop ignore_db` retain their existing behavior.
+
 ## Run and verify
 
 From the new installer directory, use the standard upgrade sequence. For a fresh installation replace `upgrade` with `install`.
@@ -52,6 +54,8 @@ Requires Python 3.8+ and curl. Use `--ca /path/to/ca.pem` for a private CA. Add 
 
 ## Switch or recover
 
+Switching to NGINX preserves the JumpWAF configuration on disk. It disables the JumpWAF rules and the console sign-in endpoint. Arrange equivalent protection or restrict access before switching if you rely on these rules.
+
 ```sh
 ./jmsctl.sh gateway nginx
 ./jmsctl.sh gateway status
@@ -65,6 +69,8 @@ Use the first two commands for a Web rollback. Use the last three for activation
 Before upgrades, archive `$VOLUME_DIR/jumpwaf` and the site's certificates securely. The installer saves the active configuration and its template baseline in a private `.conf.jumpwaf` directory beside the main config backup. It excludes the initial password file and the certificate store. A missing active policy with an existing baseline requires restoration. If both the policy and the installer template changed, compare `./jmsctl.sh gateway render` with `jumpwaf/config/gateway.toml.installer-defaults`, merge the intended changes into `gateway.toml`, then update the baseline with the clean template. Preserve owner and mode, run `gateway check` and retry. Do not replace a customized policy with the clean template.
 
 ## Enterprise console
+
+Review membership of `rbac.view_jdmc` before enabling sign-in. The resulting gateway session can modify configuration, even though the permission name says “view”.
 
 For managed sign-in, use matching enterprise Core, Web and Lina components on the same node. Configure one canonical HTTPS origin in `config.txt`, for example `JUMPWAF_SSO_ORIGIN=https://jumpserver.example.com`. Include a non-default port when used, omit port 443 and any path or trailing slash. Enable HTTPS locally or terminate TLS at a trusted load balancer. Run `./jmsctl.sh gateway check` and `./jmsctl.sh gateway jumpwaf`. Sign in to that exact JumpServer origin with an unlocked account granted `rbac.view_jdmc`. Open the gateway console from Settings. Core issues a short-lived, single-use ticket through a dedicated Unix socket. Remove the setting and reapply the gateway to turn off this entry.
 

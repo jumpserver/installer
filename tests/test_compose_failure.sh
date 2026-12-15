@@ -42,6 +42,11 @@ get_config() { printf '%s\n' "${2:-}"; }
 get_config_or_env() { printf '%s\n' "${!1:-1}"; }
 set_openbao() { :; }
 stop_disabled_video_worker() { :; }
+get_enabled_services() { printf '%s\n' "${TEST_APPS:-}"; }
+get_db_compose_yml() {
+  printf '%s\n' "${TEST_STORAGE:-}"
+  return "${TEST_STORAGE_STATUS:-0}"
+}
 retire_merged_services() {
   printf 'legacy %s\n' "$*" >>"${COMPOSE_FAILURE_ROOT}/events"
   return "${LEGACY_STOP_STATUS:-0}"
@@ -134,6 +139,36 @@ if LEGACY_STOP_STATUS=1 startup_events restart razor; then
   fail 'Razor must not start when a legacy container failed to stop'
 fi
 printf 'PASS: startup stops legacy services before Core, KoKo and Razor and propagates stop failures\n'
+
+(
+  export TEST_VERSION=v5.3.0-ee USE_XPACK=1 JUMPWAF_BUNDLED=1 WEB_GATEWAY=jumpwaf
+  export TEST_APPS='core koko web razor' TEST_STORAGE='-f compose/redis.yml'
+  run_jmsctl stop --skip-jdmc
+  assert_eq $'legacy stop\ncompose stop core koko web razor\ncompose down -v' "$(cat "${test_dir}/events")"
+  WEB_GATEWAY=auto run_jmsctl down
+  assert_eq $'jdmc stop\ncompose stop core koko web razor\ncompose down -v' "$(cat "${test_dir}/events")"
+  TEST_STORAGE='-f compose/postgresql.yml' TEST_APPS='core web' run_jmsctl stop
+  assert_eq $'legacy stop\njdmc stop\ncompose stop core web\ncompose down -v' "$(cat "${test_dir}/events")"
+  if COMPOSE_COMMAND_STATUS=1 run_jmsctl stop --skip-jdmc 2>"${test_dir}/stop.stderr"; then
+    fail 'failure to stop applications must keep local storage running'
+  fi
+  assert_eq $'legacy stop\ncompose stop core koko web razor' "$(cat "${test_dir}/events")"
+  if TEST_STORAGE_STATUS=1 run_jmsctl stop --skip-jdmc; then fail 'storage plan error must propagate'; fi
+  assert_eq 'legacy stop' "$(cat "${test_dir}/events")"
+  printf 'PASS: gateway upgrade stops apps before local storage and preserves storage on failure\n'
+
+  for setting in 'TEST_STORAGE=' 'TEST_APPS=web' 'TEST_VERSION=v5.3.0-ce' 'WEB_GATEWAY=nginx' 'JUMPWAF_BUNDLED=0' 'WEB_ENABLED=0'; do
+    ( export "$setting"
+      run_jmsctl stop --skip-jdmc
+      assert_eq $'legacy stop\ncompose down -v' "$(cat "${test_dir}/events")" "$setting"
+    )
+  done
+  run_jmsctl stop web
+  assert_eq $'compose stop web\ncompose rm -f web' "$(cat "${test_dir}/events")"
+  run_jmsctl stop ignore_db
+  assert_eq $'legacy stop\njdmc stop\ncompose down -v' "$(cat "${test_dir}/events")"
+  printf 'PASS: external storage, disabled Core, CE, NGINX and partial stops keep their lifecycle\n'
+)
 
 for target in '' ignore_db --skip-jdmc; do
   KOKO_ENABLED=0 run_jmsctl stop "${target}"

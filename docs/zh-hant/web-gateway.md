@@ -26,6 +26,8 @@
 
 新建備份目錄使用 `0700`，設定、資料庫和壓縮檔使用 `0600`。現有目錄與歷史備份權限保持不變，請檢查舊檔案權限和備份程式的讀取帳號。遇到同名檔案時會停止匯出並保留原件。
 
+啟用了 JumpWAF、Core 和本機 Redis 或資料庫時，整套停機會先停止已啟用的應用程式，等背景工作退出後再關閉儲存服務。如果應用程式無法停止，安裝程式會保留儲存服務，請檢查應用程式日誌再重試。單獨停止某個服務和 `stop ignore_db` 的行為維持不變。
+
 ## 升級與驗證
 
 在新安裝器目錄執行以下命令。首次安裝時將 `upgrade` 換成 `install`。
@@ -53,6 +55,8 @@ python3 scripts/check-web-gateway.py https://jms.example.org --connect-ip 127.0.
 
 ## 回退與重新啟用
 
+切回 NGINX 後，JumpWAF 設定會保留在磁碟上，防護規則和控制檯單一登入暫停生效。依賴這些規則的站點應在切換前部署等效防護或限制存取。
+
 ```sh
 ./jmsctl.sh gateway nginx
 ./jmsctl.sh gateway status
@@ -66,6 +70,8 @@ WEB_GATEWAY=jumpwaf ./jmsctl.sh load_image
 備份配置時，安裝器在配置備份檔案旁的 `.conf.jumpwaf` 私有目錄儲存生效策略和模板基線。該快照不含初始密碼交付檔案和證書庫。若只剩基線，請從備份恢復生效策略。若策略和模板同時變化，先用 `./jmsctl.sh gateway render` 檢視新模板，與 `jumpwaf/config/gateway.toml.installer-defaults` 對比，將需要的改動合入 `gateway.toml`，再用乾淨的新模板更新基線。保留原有屬主和許可權，執行 `gateway check` 後重試。不要用新模板覆蓋已定製的策略。
 
 ## 企業版控制檯
+
+啟用前請複核擁有 `rbac.view_jdmc` 的使用者和角色。此權限名稱中雖然有「檢視」，透過它進入的閘道工作階段可以修改設定。
 
 使用配套的企業版 Core、Web 和 Lina，Core 與 Web 需要在同一臺主機。配置唯一的 HTTPS 來源，例如 `JUMPWAF_SSO_ORIGIN=https://jumpserver.example.com`。使用非預設埠時寫上埠號，預設 443 埠省略，末尾不加路徑和斜槓。在本機啟用 HTTPS 或透過可信負載均衡器終止 TLS。執行 `./jmsctl.sh gateway check` 和 `./jmsctl.sh gateway jumpwaf`。從該地址登入 JumpServer，已解鎖且擁有 `rbac.view_jdmc` 許可權的使用者可以從系統設定開啟閘道器控制檯。Core 透過獨立的 Unix 套接字申請短時一次性票據。刪除該配置並重新應用閘道器可關閉入口。
 
