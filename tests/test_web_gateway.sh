@@ -173,3 +173,20 @@ if python3 "$SCRIPT_DIR/jumpwaf-prepare.py" --backup "$volume" "$snapshot.bad" 2
 fi
 [[ ! -e "$snapshot.bad" ]] || fail "unexpected partial backup"
 printf 'PASS: backup snapshots the active policy and baseline without following links\n'
+
+(
+  unset WEB_GATEWAY
+  export VERSION=v5.3.0-ee USE_XPACK=1 JUMPWAF_BUNDLED=1
+  set_config WEB_GATEWAY jumpwaf
+  cert_dir="$TEST_TMP_ROOT/initial-certificate"
+  mkdir -p "$cert_dir"
+  for n in 1 2; do
+    generate_initial_web_certificate "$cert_dir/$n.pem" "$cert_dir/$n.key" 2>/dev/null
+    openssl verify -CAfile "$cert_dir/$n.pem" -verify_hostname localhost "$cert_dir/$n.pem" >/dev/null
+    for address in 127.0.0.1 ::1; do
+      openssl verify -CAfile "$cert_dir/$n.pem" -verify_ip "$address" "$cert_dir/$n.pem" >/dev/null
+    done
+  done
+  if cmp -s "$cert_dir/1.key" "$cert_dir/2.key"; then fail 'reused the initial TLS key'; fi
+)
+printf 'PASS: new EE installations get independent TLS identities for local verification\n'

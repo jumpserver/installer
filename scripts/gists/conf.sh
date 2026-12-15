@@ -202,6 +202,26 @@ JMSCTL
 )
 
 
+function generate_initial_web_certificate() {
+  local cert=$1 key=$2
+  local -a args=(req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 -keyout "$key" -out "$cert" -subj /CN=localhost)
+  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]] && gateway_bundled && [[ "$(get_config_or_env WEB_GATEWAY auto)" != nginx ]]; then
+    # Use a static extension section, including on hosts without openssl req -addext.
+    # This pair is shared with the same-version NGINX recovery service.
+    openssl "${args[@]}" -config /dev/stdin -extensions server <<'OPENSSL'
+[req]
+distinguished_name = dn
+[dn]
+[server]
+subjectAltName = DNS:localhost,IP:127.0.0.1,IP:::1
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+OPENSSL
+  else
+    openssl "${args[@]}"
+  fi
+}
+
 function prepare_config() {
   local database_config database_config_name
   cd "${PROJECT_DIR}" || exit 1
@@ -267,10 +287,7 @@ function prepare_config() {
       log_error "$(gettext 'OpenSSL is required to generate the initial Nginx certificate')"
       exit 1
     fi
-    if ! openssl_output=$(openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 \
-      -keyout "${nginx_key_file}" \
-      -out "${nginx_cert_file}" \
-      -subj "/CN=localhost" 2>&1); then
+    if ! openssl_output=$(generate_initial_web_certificate "${nginx_cert_file}" "${nginx_key_file}" 2>&1); then
       log_error "${openssl_output}"
       exit 1
     fi
