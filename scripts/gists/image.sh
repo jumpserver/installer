@@ -105,7 +105,7 @@ function emit_app_image_mapping() {
 
 function get_image_mappings() {
   local use_xpack enabled_services service image db_image namespace executor_tag
-  local core_image_added=false koko_included=0 razor_included=0
+  local core_image_added=false koko_included=0 razor_included=0 web_included=0
 
   use_xpack=$(get_config_or_env USE_XPACK)
   namespace=$(get_image_namespace)
@@ -141,6 +141,16 @@ function get_image_mappings() {
         ;;
     esac
     case "${service}" in
+      web|jumpwaf)
+        # The original image is always present for a same-version rollback.
+        # A stale package list or configuration can never add private images to CE.
+        [[ "$web_included" == 0 ]] || continue
+        web_included=1
+        emit_app_image_mapping web "$namespace"
+        if gateway_bundled && [[ "$(get_config_or_env WEB_GATEWAY auto)" != nginx || -n "${OFFLINE_IMAGE_SERVICES:-}" ]]; then
+          emit_app_image_mapping jumpwaf "$namespace"
+        fi
+        ;;
       "" | jdmc | panda)
         ;;
       core|celery)

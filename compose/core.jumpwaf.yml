@@ -1,0 +1,7 @@
+# Only the ticket issuer. Core never receives the daemon socket or Web credentials.
+services:
+  core:
+    environment:
+      JMS_JUMPWAF_SSO_ORIGIN: ${JUMPWAF_SSO_ORIGIN:?set the canonical HTTPS origin}
+    volumes:
+      - ${VOLUME_DIR}/jumpwaf/sso:/run/jumpwaf-sso:ro

@@ -250,6 +250,8 @@ sudo ./jmsctl.sh load_image
 
 `install` and `upgrade` detect the image package automatically; `load_image` loads it explicitly. See [Offline installation](docs/offline-installation.md) for the file layout, image manifest, and registry-prefix settings.
 
+Community packages use NGINX. For enterprise activation, JumpServer sign-in, health checks and rollback, see [Enterprise Web gateway](docs/web-gateway.md).
+
 ## Enterprise edition (JDMC)
 
 With `USE_XPACK=1`, the enterprise installer runs JDMC as a systemd service on the host. Community packages skip JDMC. See [Enterprise edition: JDMC](docs/jdmc.md) for connectivity, storage, and migration to the host service.

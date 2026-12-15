@@ -244,6 +244,7 @@ function get_docker_compose_services() {
 }
 
 function get_docker_compose_cmd_line() {
+  local gateway=nginx
   postgresql_upgrade_start_guard || return 1
   ignore_db=${1-}
   use_ipv6=$(get_config USE_IPV6)
@@ -268,9 +269,22 @@ function get_docker_compose_cmd_line() {
   else
     cmd+=" -f compose/network-v6.yml"
   fi
+  if [[ " ${services} " == *" web "* ]]; then
+    gateway=$(get_web_gateway) || return 1
+  fi
   for service in ${services}; do
-    cmd+=" -f compose/${service}.yml"
+    if [[ "$service" == web && "$gateway" == jumpwaf ]]; then
+      cmd+=" -f compose/web.jumpwaf.yml"
+    else
+      cmd+=" -f compose/${service}.yml"
+      if [[ "$service" == web ]] && gateway_needs_public_tree; then
+        cmd+=" -f compose/web.nginx.public.yml"
+      fi
+    fi
   done
+  if [[ "$gateway" == jumpwaf && " ${services} " == *" core "* && -n "$(get_config_or_env JUMPWAF_SSO_ORIGIN)" ]]; then
+    cmd+=" -f compose/core.jumpwaf.yml"
+  fi
   if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
     if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/jdmc.yml"; fi
   fi
@@ -284,7 +298,11 @@ function get_docker_compose_cmd_line() {
 
   if [[ " ${services} " == *" web "* ]]; then
     if [[ -n "${https_port}" && "${https_port}" != "0" ]]; then
-      cmd+=" -f compose/web.https.yml"
+      if [[ "$gateway" == jumpwaf ]]; then
+        cmd+=" -f compose/web.jumpwaf.https.yml"
+      else
+        cmd+=" -f compose/web.https.yml"
+      fi
     fi
     if [[ -n "${http_port}" && "${http_port}" != "0" ]]; then
       cmd+=" -f compose/web.http.yml"
@@ -292,7 +310,11 @@ function get_docker_compose_cmd_line() {
   fi
 
   if [[ "${cap_addon}" == "1" ]]; then
-    cmd+=" -f compose/cap_addon.yml"
+    if [[ "$gateway" == jumpwaf ]]; then
+      if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/cap_addon.core.yml"; fi
+    else
+      cmd+=" -f compose/cap_addon.yml"
+    fi
   fi
 
   echo "${cmd}"
@@ -395,6 +417,12 @@ function prepare_services_for_start() {
       }
     fi
     case "${service#jms_}" in
+      web)
+        # JDMC can prepare stopped pre-upgrade containers by immutable image ID.
+        if [[ "$from_containers" == 1 || "${gateway_prepared:-0}" != 1 ]]; then
+          prepare_web_gateway "${image}" || return 1
+        fi
+        ;;
       chen)
         # JDMC can still prepare an installed container during an HA upgrade.
         if [[ "${from_containers}" == 1 ]]; then

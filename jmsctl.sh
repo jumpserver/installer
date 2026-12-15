@@ -43,6 +43,9 @@ function usage() {
   echo "  upgrade           $(gettext 'Upgrade JumpServer')"
   echo
   echo "Management Commands: "
+  if gateway_bundled; then
+    echo "  gateway status|check|render|jumpwaf|nginx|console|ctl   Manage the EE web gateway"
+  fi
   echo "  config            $(gettext 'Configuration  Tools')"
   echo "  start [service|--skip-jdmc]   $(gettext 'Start     JumpServer')"
   echo "  stop [service|--skip-jdmc]    $(gettext 'Stop      JumpServer')"
@@ -80,7 +83,13 @@ function start_compose_services() {
   if [[ ( -z "$service" || "$service" == razor ) && "$(get_config_or_env USE_XPACK)" == 1 && "$(get_config_or_env RAZOR_ENABLED)" != 0 ]]; then
     retire_merged_services stop razor || return 1
   fi
-  ${compose_cmd} "$@"
+  if ! ${compose_cmd} "$@"; then
+    case "$service" in
+      web) recover_first_gateway web ;;
+      '') recover_first_gateway stack ;;
+    esac
+    return 1
+  fi
 }
 
 # The executor must be ready before any services that use it are started.
@@ -130,7 +139,8 @@ function start_applications() {
     prepare_services_for_start || return 1
     up_application_stack "$compose_cmd" "$operation" "${flags[@]}" || return 1
   fi
-  remove_stopped_openbao_init_container
+  remove_stopped_openbao_init_container || return 1
+  if [[ -z "$service" || "$service" == web ]]; then finish_web_gateway "${service:-stack}" || return 1; fi
 }
 
 function manage_core_processes() {
@@ -146,6 +156,17 @@ function manage_core_processes() {
 }
 
 function start_or_restart_jumpserver() {
+  local gateway gateway_prepared=0
+  if [[ ( -z "$target" || "$target" == ignore_db || "$target" == web ) ]] && gateway_enabled; then
+    gateway_lock || return 1
+    gateway=$(get_web_gateway) || return 1
+    if [[ "$gateway" == jumpwaf ]]; then check_web_gateway "$gateway" restart || return 1; fi
+    # Prepare files before stop/rm, even on a full stack restart.
+    if [[ "$action" == restart ]]; then
+      prepare_web_gateway || return 1
+      gateway_prepared=1
+    fi
+  fi
   if [[ "$skip_jdmc" == true || ( -n "$target" && "$target" != ignore_db ) ]]; then
     start_applications "$action" "$target"
     return
@@ -301,6 +322,7 @@ function check_ha_handoff() {
   state=$(get_current_jdmc_data_dir) || return 1
   case "$action" in
     status|tail|help|h|-h|--help|version|show_services|check_update) return 0 ;;
+    gateway) if [[ "${target:-status}" == status ]]; then return 0; fi ;;
   esac
   can_manage_existing_jdmc || [[ -d "$state/ha-state" ]] || return 0
   reserve_jdmc_writers || return 1
@@ -411,6 +433,7 @@ function main() {
   fi
 
   case "$action" in
+    gateway) manage_web_gateway "${@:2}" ;;
     start|restart) start_or_restart_jumpserver ;;
     stop|down|close|pull|status|tail|raw|cmd|reconfig) run_compose_command "$@" ;;
     video-worker) video-worker ;;

@@ -132,6 +132,22 @@ REDIS_PASSWORD=
 #
 HTTP_PORT=80
 
+# Enterprise packages with a bundled gateway use JumpWAF. Community packages keep NGINX.
+# Set WEB_GATEWAY=nginx to pin the legacy Web service during or after an upgrade.
+# WEB_GATEWAY=auto
+# Enable the enterprise console for a single HTTPS origin, without a trailing slash.
+# Requires Core and Web on this node, a valid HTTPS certificate and rbac.view_jdmc.
+# JUMPWAF_SSO_ORIGIN=https://jumpserver.example.com
+# With USE_LB=0, identify trusted load balancers before switching to JumpWAF.
+# JUMPWAF_TRUSTED_PROXIES=192.0.2.10/32,192.0.2.11/32
+# JUMPWAF_CONSOLE_PORT=39090
+# BROTLI=off
+# JUMPWAF_LOG_MAX_SIZE_MIB=100
+# JUMPWAF_LOG_ROTATE_SECONDS=86400
+# JUMPWAF_LOG_RETENTION_DAYS=14
+# JUMPWAF_LOG_MAX_TOTAL_MIB=10240
+# JUMPWAF_LOG_MAX_TOTAL_FILES=1024
+
 ################################# HTTPS Configuration #################################
 # Refer to https://docs.jumpserver.org/zh/v3/installation/proxy/ for configuration
 #

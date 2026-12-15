@@ -314,5 +314,11 @@ function backup_config() {
   backup_config_file="${backup_dir}/config-${current_version}-$(date +%F_%T).conf"
   mkdir -p "${backup_dir}" || return 1
   (umask 077 && cp "${CONFIG_FILE}" "${backup_config_file}") || return 1
+  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 && -d "$volume_dir/jumpwaf/config" ]] && gateway_bundled; then
+    python3 "$SCRIPT_DIR/jumpwaf-prepare.py" --backup "$volume_dir" "$backup_config_file.jumpwaf" || {
+      log_error "Unable to back up the existing gateway policy"
+      return 1
+    }
+  fi
   echo "$(gettext 'Back up to') ${backup_config_file}"
 }

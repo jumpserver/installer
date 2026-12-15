@@ -646,6 +646,7 @@ function upgrade_compose() {
 
 function main() {
   local installer_version_before_upgrade previous_version target_version jdmc_warning=
+  local planned_gateway= pending_gateway=
   if can_manage_existing_jdmc; then check_jdmc_ha_transition || exit 1; fi
   check_jdmc_deployment "${target:-}" || exit 1
   trap cleanup_failed_upgrade EXIT
@@ -658,20 +659,9 @@ function main() {
   if [[ -n "${target}" ]]; then
     to_version="${target}"
   fi
-  # Extract suffix from the original VERSION (e.g., -ce, -ee)
-  # The suffix is the part after the first hyphen.
-  # Example: VERSION="v3.10.11-ce" -> ori_suffix_part="-ce"
-  # Example: VERSION="v3.10.11"    -> ori_suffix_part=""
-  ori_suffix_part=$(echo "$VERSION" | grep -o -- '-.*' || true)
-
-  # Check if to_version already has a suffix
-  # Example: to_version="v3.11.0-ce" -> to_has_suffix will be non-empty
-  # Example: to_version="v3.11.0"    -> to_has_suffix will be empty
-  to_has_suffix=$(echo "$to_version" | grep -o -- '-.*' || true)
-
-  # If to_version does not have a suffix, but the original VERSION did, append it.
-  if [[ -z "${to_has_suffix}" && -n "${ori_suffix_part}" ]]; then
-    to_version="${to_version}${ori_suffix_part}"
+  # A prerelease identifier belongs to the version, never to the edition.
+  if [[ "$VERSION" =~ -(ee|ce)$ && ! "$to_version" =~ -(ee|ce)$ ]]; then
+    to_version+="-${VERSION##*-}"
   fi
 
   if [[ ! "${to_version}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -691,6 +681,7 @@ function main() {
   echo
   check_compose_install || exit 1
 
+  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]]; then gateway_lock || exit 1; fi
   echo_yellow "\n2. $(gettext 'Backup Configuration File')"
   if ! backup_config; then
     log_error "Failed to back up the configuration file"
@@ -699,11 +690,17 @@ function main() {
   # Database backup starts a Core container using the target version.
   # Load the offline images before that container is created.
   echo_yellow "\n3. $(gettext 'Loading Docker Image')"
-  if ! POSTGRESQL_MAJOR_UPGRADE=1 ALLOW_MISSING_DB_IMAGE=1 bash "${BASE_DIR}/3_load_images.sh" "${to_version}" business; then
+  if ! DEFER_VIRTUALAPP_RESOURCES="${JUMPWAF_BUNDLED:-0}" POSTGRESQL_MAJOR_UPGRADE=1 ALLOW_MISSING_DB_IMAGE=1 bash "${BASE_DIR}/3_load_images.sh" "${to_version}" business; then
     log_error "$(gettext 'Failed to load Docker images')"
     exit 1
   fi
 
+  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]]; then
+    plan_web_gateway upgrade || exit 1
+    if ! prepare_virtualapp_resources; then
+      log_warn 'Virtual app offline resources could not be prepared; existing resources have been kept.'
+    fi
+  fi
   echo_yellow "\n4. $(gettext 'Backup database')"
   UPGRADE_CONFIG_CHANGED=1
   if is_jdmc_enabled; then
@@ -719,6 +716,7 @@ function main() {
 
   echo_yellow "\n5. $(gettext 'Update Configuration File')"
   update_config_if_need
+  if [[ -n "$planned_gateway" ]]; then persist_web_gateway || exit 1; fi
   if [[ "$(get_config CELERY_ENABLED)" == 0 || "$(get_config CORE_ENABLED)" == 0 ]]; then
     log_warn "Core and Celery now share CORE_ENABLED. Review this node's role before starting the upgraded deployment."
   fi

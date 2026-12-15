@@ -250,6 +250,8 @@ sudo ./jmsctl.sh load_image
 
 `install` 和 `upgrade` 会自动识别镜像包，`load_image` 可显式加载。文件布局、镜像清单与仓库前缀设置见[离线安装](../docs/zh-hans/offline-installation.md)。
 
+社区版继续使用 NGINX。企业版启用 JumpWAF、通过 JumpServer 登录控制台、健康检查和回退的步骤见[企业版 Web 网关](../docs/zh-hans/web-gateway.md)。
+
 ## 企业版 JDMC
 
 设置 `USE_XPACK=1` 的企业版节点通过宿主机 systemd 服务运行 JDMC。社区版跳过 JDMC。连接方式、数据目录及宿主版迁移步骤见[企业版 JDMC](../docs/zh-hans/jdmc.md)。

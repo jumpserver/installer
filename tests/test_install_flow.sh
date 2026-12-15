@@ -47,6 +47,7 @@ VERSION=${TEST_INSTALL_VERSION:-v5.1.0-ce}
 OS=$(/usr/bin/uname -s)
 . "${INSTALLER_SOURCE_ROOT}/scripts/gists/conf.sh"
 . "${INSTALLER_SOURCE_ROOT}/scripts/gists/jdmc.sh"
+. "${INSTALLER_SOURCE_ROOT}/scripts/gists/web-gateway.sh"
 . "${INSTALLER_SOURCE_ROOT}/scripts/gists/service.sh"
 gettext() { printf '%s\n' "$1"; }
 echo_logo() { :; }
