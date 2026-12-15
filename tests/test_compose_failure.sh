@@ -41,6 +41,12 @@ gen_safe_config() { :; }
 get_config() { printf '%s\n' "${2:-}"; }
 get_config_or_env() { printf '%s\n' "${!1:-1}"; }
 set_openbao() { :; }
+# Run the real handoff guard against test state. Never take the host JDMC lock.
+get_current_jdmc_data_dir() { echo "${COMPOSE_FAILURE_ROOT}/jdmc"; }
+reserve_jdmc_writers() {
+  exec {jdmc_writer_fd}>>"${COMPOSE_FAILURE_ROOT}/writers.lock" || return 1
+  flock -sn "$jdmc_writer_fd"
+}
 stop_disabled_video_worker() { :; }
 get_enabled_services() { printf '%s\n' "${TEST_APPS:-}"; }
 get_db_compose_yml() {
@@ -143,6 +149,12 @@ printf 'PASS: startup stops legacy services before Core, KoKo and Razor and prop
 (
   export TEST_VERSION=v5.3.0-ee USE_XPACK=1 JUMPWAF_BUNDLED=1 WEB_GATEWAY=jumpwaf
   export TEST_APPS='core koko web razor' TEST_STORAGE='-f compose/redis.yml'
+  (
+    exec {writer}>>"${test_dir}/writers.lock"
+    flock -xn "$writer"
+    if run_jmsctl stop --skip-jdmc; then fail 'shutdown ignored active JDMC writer handoff'; fi
+    assert_eq '' "$(cat "${test_dir}/events")" 'no application or storage stop during handoff'
+  )
   run_jmsctl stop --skip-jdmc
   assert_eq $'legacy stop\ncompose stop core koko web razor\ncompose down -v' "$(cat "${test_dir}/events")"
   WEB_GATEWAY=auto run_jmsctl down
