@@ -36,6 +36,32 @@ assert_eq '1' "$(has_config EMPTY_VALUE)" 'set_config must create explicitly emp
 
 printf 'PASS: config round trips complex values\n'
 
+# Regeneration during EXIT cleanup must distinguish unchanged content from
+# a real filter or I/O failure, without publishing or leaving a partial file.
+(
+  export USE_XPACK=1
+  printf '%s\n' ' DB_PASSWORD=fixture' 'MYSQL_ROOT_PASSWORD=fixture' >>"$CONFIG_FILE"
+  gen_safe_config >/dev/null
+  if grep -q 'fixture' "$CONFIG_SAFE_FILE"; then fail 'secret in service config'; fi
+  cp "$CONFIG_SAFE_FILE" "$test_dir/before-failure"
+  status=0
+  (
+    trap 'gen_safe_config >/dev/null && touch "$test_dir/unchanged"' EXIT
+    exit 7
+  ) || status=$?
+  assert_eq 7 "$status"
+  [[ -f "$test_dir/unchanged" ]] || fail 'unchanged safe config reported a recovery failure'
+  sed() { return 2; }
+  if gen_safe_config >/dev/null; then fail 'ignored failed filtering'; fi
+  cmp "$test_dir/before-failure" "$CONFIG_SAFE_FILE" || fail 'replaced previous config'
+  if compgen -G "$CONFIG_SAFE_FILE.tmp.*" >/dev/null; then fail 'partial safe config left behind'; fi
+  unset -f sed
+  ln -s "$CONFIG_SAFE_FILE" "$test_dir/linked"
+  if CONFIG_SAFE_FILE="$test_dir/linked" gen_safe_config &>/dev/null; then fail 'accepted a symlink'; fi
+  [[ -L "$test_dir/linked" ]] && cmp "$test_dir/before-failure" "$CONFIG_SAFE_FILE" || fail 'changed symlink or target'
+)
+printf 'PASS: unchanged config recovers on upgrade failure and failed filtering retains the last copy\n'
+
 # Reusing the same installer with JS_CONFIG_DIR must also update Compose's
 # implicit environment. A stale project link can pass preflight but publish
 # the previous site's ports.

@@ -69,38 +69,44 @@ function is_config_excluded() {
   return 1
 }
 
-function gen_safe_config() {
-  local base_config_file=${CONFIG_FILE}
-  local output_file=${CONFIG_SAFE_FILE}
-  local tmp_file="${output_file}.tmp.$$"
-  local excluded
+function gen_safe_config() (
+  local base_config_file=$CONFIG_FILE output_file=$CONFIG_SAFE_FILE
+  local tmp_file excluded enterprise
+  local -a filters=()
+  umask 077
+  mkdir -p "$CONFIG_DIR" || return 1
+  if [[ -L "$output_file" || ( -e "$output_file" && ! -f "$output_file" ) ]]; then
+    printf 'Refusing to replace non-regular service config: %s\n' "$output_file" >&2
+    return 1
+  fi
+  tmp_file=$(mktemp "$output_file.tmp.XXXXXXXX") || return 1
+  trap 'rm -f -- "$tmp_file"' EXIT
 
-  mkdir -p "${CONFIG_DIR}"
-  if [[ -f "${base_config_file}" ]]; then
-    cp "${base_config_file}" "${tmp_file}"
-    for excluded in ${CONFIG_SAFE_EXCLUDES}; do
-      sed_in_place "/^[[:space:]]*${excluded}=/d" "${tmp_file}"
+  if [[ -f "$base_config_file" ]]; then
+    for excluded in $CONFIG_SAFE_EXCLUDES; do
+      filters+=(-e "/^[[:space:]]*$excluded=/d")
     done
-    if [[ "$(get_config_or_env USE_XPACK)" != "1" ]]; then
-      # CE cannot run the local worker. Do not let a stale EE setting make KoKo
-      # submit recordings to a worker when the installation is switched to CE.
-      sed_in_place '/^[[:space:]]*ENABLE_VIDEO_WORKER=/d' "${tmp_file}"
-      printf '%s\n' 'ENABLE_VIDEO_WORKER=false' >>"${tmp_file}"
+    enterprise=$(get_config_or_env USE_XPACK) || return 1
+    if [[ "$enterprise" != 1 ]]; then
+      # Never route recordings to a local EE worker after switching to CE.
+      filters+=(-e '/^[[:space:]]*ENABLE_VIDEO_WORKER=/d')
     fi
-  else
-    : >"${tmp_file}"
+    sed "${filters[@]}" "$base_config_file" >"$tmp_file" || { rm -f -- "$tmp_file"; return 1; }
+    if [[ "$enterprise" != 1 ]]; then
+      printf '%s\n' 'ENABLE_VIDEO_WORKER=false' >>"$tmp_file" || { rm -f -- "$tmp_file"; return 1; }
+    fi
   fi
 
-  if [[ -f "${output_file}" ]] && cmp -s "${tmp_file}" "${output_file}"; then
-    rm -f "${tmp_file}"
-    echo "${output_file}"
-    return
+  if [[ -f "$output_file" ]] && cmp -s "$tmp_file" "$output_file"; then
+    # Bash's bare return inside the upgrade EXIT trap can inherit the failed
+    # upgrade's status, even though the previous configuration is intact.
+    rm -f -- "$tmp_file" || return 1
+    echo "$output_file"
+    return 0
   fi
-
-  mv -f "${tmp_file}" "${output_file}"
-  chmod 600 "${output_file}" 2>/dev/null || true
-  echo "${output_file}"
-}
+  mv -f "$tmp_file" "$output_file" || { rm -f -- "$tmp_file"; return 1; }
+  echo "$output_file"
+)
 
 function sed_in_place() {
   # macOS requires a backup extension for sed -i, even if empty

@@ -302,6 +302,39 @@ printf 'PASS: failed JumpWAF backups require explicit confirmation or a prearran
     printf 'sha256:installed\n' >"${UPGRADE_TEST_IMAGES}/${service}:${VERSION}.sha256"
   done
 
+  (
+    # A real upgrade installs a replacement JDMC binary. Verify a failed,
+    # unattended cutover leaves both it and the virtual app files alone.
+    JUMPWAF_BUNDLED=1
+    gateway_lock() { :; }
+    plan_web_gateway() { planned_gateway=jumpwaf; }
+    persist_web_gateway() { printf 'gateway\n' >>"$BACKUP_EVENTS"; }
+    prepare_virtualapp_resources() { printf 'resources\n' >>"$BACKUP_EVENTS"; }
+    backup_config() {
+      backup_config_file="$test_dir/previous-config"
+      cp "$CONFIG_FILE" "$backup_config_file"
+    }
+    write_upgrade_recovery_state() { echo "$1" >"$test_dir/recovery-state"; }
+
+    select_database postgres:18.7-trixie
+    installed_db_image=postgres:18.7-trixie
+    set_config CURRENT_VERSION v3.10.21
+    gen_safe_config >/dev/null
+    : >"$BACKUP_EVENTS"
+    if (BACKUP_RESULT=1; main) </dev/null >"$test_dir/abort.log" 2>&1; then
+      fail 'missing backup did not block the gateway upgrade'
+    fi
+    assert_eq backup "$(cat "$BACKUP_EVENTS")"
+    assert_eq safe_to_restore "$(cat "$test_dir/recovery-state")"
+    assert_eq v3.10.21 "$(get_config CURRENT_VERSION)"
+    assert_contains "$(cat "$test_dir/abort.log")" 'restored '
+
+    : >"$BACKUP_EVENTS"
+    (BACKUP_RESULT=0; main) </dev/null >"$test_dir/continue.log" 2>&1
+    assert_eq $'backup\nresources\njdmc-deploy\ngateway\nstop\nmigrations\nremove\n'"rmi -f $listed_image" "$(cat "$BACKUP_EVENTS")"
+  )
+  printf 'PASS: JumpWAF upgrades wait for a backup before updating JDMC and virtual app resources\n'
+
   for selected_db_image in mariadb:10.6 postgres:18.7-trixie; do
     select_database "${selected_db_image}"
     for installed_db_image in '' "${selected_db_image}"; do

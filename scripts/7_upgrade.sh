@@ -648,6 +648,22 @@ function upgrade_compose() {
   check_docker_compose "${DOCKER_COMPOSE_VERSION}"
 }
 
+# A controller deployment may restart JDMC and retire its previous binary.
+# Keep both that change and the virtual app files behind the gateway backup.
+function prepare_upgrade_components() {
+  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]] && ! prepare_virtualapp_resources; then
+    log_warn 'Virtual app offline resources could not be prepared; existing resources have been kept.'
+  fi
+  if is_jdmc_enabled; then
+    if ! bash "${BASE_DIR}/3_load_images.sh" "${to_version}" jdmc; then
+      jdmc_warning="JDMC image unavailable. Load the target JDMC image and retry the upgrade"
+    elif ! deploy_jdmc; then
+      jdmc_warning="JDMC deployment failed. Inspect the error and retry the upgrade"
+    fi
+    if [[ -n "$jdmc_warning" ]]; then warn_jdmc_unavailable "$jdmc_warning"; fi
+  fi
+}
+
 function main() {
   local installer_version_before_upgrade previous_version target_version jdmc_warning=
   local planned_gateway= pending_gateway=
@@ -701,22 +717,14 @@ function main() {
 
   if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]]; then
     plan_web_gateway upgrade || exit 1
-    if ! prepare_virtualapp_resources; then
-      log_warn 'Virtual app offline resources could not be prepared; existing resources have been kept.'
-    fi
   fi
   echo_yellow "\n4. $(gettext 'Backup database')"
   UPGRADE_CONFIG_CHANGED=1
-  if is_jdmc_enabled; then
-    if ! bash "${BASE_DIR}/3_load_images.sh" "${to_version}" jdmc; then
-      jdmc_warning="JDMC image unavailable. Load the target JDMC image and retry the upgrade"
-    elif ! deploy_jdmc; then
-      jdmc_warning="JDMC deployment failed. Inspect the error and retry the upgrade"
-    fi
-    if [[ -n "$jdmc_warning" ]]; then warn_jdmc_unavailable "$jdmc_warning"; fi
-  fi
+  # Preserve the deployment order for CE, legacy EE and NGINX sites.
+  if [[ "$planned_gateway" != jumpwaf ]]; then prepare_upgrade_components; fi
   migrate_internal_mysql_root_password || exit 1
-  backup_db
+  backup_db || exit 1
+  if [[ "$planned_gateway" == jumpwaf ]]; then prepare_upgrade_components; fi
 
   echo_yellow "\n5. $(gettext 'Update Configuration File')"
   update_config_if_need
