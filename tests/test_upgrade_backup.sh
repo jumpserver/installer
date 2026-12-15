@@ -269,6 +269,22 @@ printf 'PASS: unanswered backup confirmation waits 30 seconds and then completes
 AUTO_INSTALL=1 backup_db </dev/null >"${test_dir}/backup.log"
 assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
 
+# An unattended gateway upgrade cannot treat a timeout as approval to
+# migrate when the requested installer backup is missing.
+(
+  planned_gateway=jumpwaf
+  if (AUTO_INSTALL=1 backup_db) </dev/null >"${test_dir}/safe-upgrade.log" 2>&1; then
+    fail 'unattended JumpWAF upgrade accepted a missing backup'
+  fi
+  assert_contains "$(cat "${test_dir}/safe-upgrade.log")" 'Continue to upgrade? [y/N]'
+  if (backup_db) <<<'' >/dev/null 2>&1; then fail 'empty answer accepted a missing backup'; fi
+  (backup_db) <<<y >/dev/null
+  AUTO_INSTALL=1 SKIP_BACKUP_DB=1 backup_db </dev/null >/dev/null
+  planned_gateway=nginx
+  AUTO_INSTALL=1 backup_db </dev/null >/dev/null
+)
+printf 'PASS: failed JumpWAF backups require explicit confirmation or a prearranged external backup\n'
+
 # JDMC's full-upgrade worker exports AUTO_INSTALL=1 and has no interactive
 # stdin. Exercise image selection and mock the container deployment.
 (

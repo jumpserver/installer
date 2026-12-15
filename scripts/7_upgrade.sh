@@ -497,6 +497,10 @@ function backup_db() {
 
   if [[ "${backup_failed}" == "1" ]]; then
     log_warn 'No successful installer database backup was created.'
+    # Never infer permission to migrate to JumpWAF without a backup from
+    # unattended mode or an expired prompt. Explicit external backups still
+    # use the existing SKIP_BACKUP_DB path above.
+    if [[ "${planned_gateway:-}" == jumpwaf ]]; then confirm="n"; fi
     if ! read_from_input confirm "$(gettext 'Failed to backup the database. Continue to upgrade')?" "y/n" "${confirm}" 30 ||
       [[ "${confirm}" != "y" ]]; then
       exit 1

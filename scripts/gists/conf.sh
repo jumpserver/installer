@@ -341,16 +341,33 @@ function prepare_config() {
   gen_safe_config >/dev/null
 }
 
+# Publish only a complete, owner-readable file. Keep any prior backup (or
+# symlink) intact when two backup requests use the same timestamp.
+function publish_private_backup() {
+  local source=$1 target=$2
+  [[ -s "$source" && ! -e "$target" && ! -L "$target" ]] || return 1
+  chmod 600 "$source" && mv -n "$source" "$target" && [[ ! -e "$source" && -f "$target" ]]
+}
+
+function save_private_config() (
+  local target=$1 tmp
+  umask 077
+  mkdir -p -m 700 "${target%/*}" || return 1
+  tmp=$(mktemp "${target%/*}/.config.XXXXXXXX") || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  cat "$CONFIG_FILE" >"$tmp" && publish_private_backup "$tmp" "$target"
+)
+
 function backup_config() {
   local volume_dir backup_dir current_version
   volume_dir=$(get_config VOLUME_DIR)
   [[ -n "${volume_dir}" ]] || return 1
   backup_dir="${volume_dir}/db_backup"
   current_version=$(get_config CURRENT_VERSION)
+  [[ "$current_version" != */* ]] || return 1
   # Upgrade rollback needs the path after this function returns.
   backup_config_file="${backup_dir}/config-${current_version}-$(date +%F_%T).conf"
-  mkdir -p "${backup_dir}" || return 1
-  (umask 077 && cp "${CONFIG_FILE}" "${backup_config_file}") || return 1
+  save_private_config "$backup_config_file" || return 1
   if [[ "${JUMPWAF_BUNDLED:-0}" == 1 && -d "$volume_dir/jumpwaf/config" ]] && gateway_bundled; then
     python3 "$SCRIPT_DIR/jumpwaf-prepare.py" --backup "$volume_dir" "$backup_config_file.jumpwaf" || {
       log_error "Unable to back up the existing gateway policy"
