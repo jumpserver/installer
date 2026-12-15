@@ -14,20 +14,7 @@ function check_config_file() {
     echo "$(gettext 'If you are upgrading from v1.5.x, please copy the config.txt To') ${CONFIG_FILE}"
     return 3
   fi
-  if [[ -f .env ]]; then
-    if ! ls -l .env | grep "${CONFIG_FILE}" &>/dev/null; then
-      echo ".env $(gettext 'There is a problem with the soft connection, Please update it again')"
-      rm -f .env
-    fi
-  fi
-
-  if [[ ! -f ".env" ]]; then
-    ln -s "${CONFIG_FILE}" .env
-  fi
-
-  if [[ ! -f "./compose/.env" ]]; then
-    ln -s "${CONFIG_FILE}" ./compose/.env
-  fi
+  ensure_config_env_links || return 1
   gen_safe_config >/dev/null
 }
 

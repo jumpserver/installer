@@ -11,6 +11,8 @@
 | 携带网关的企业版，`WEB_GATEWAY=nginx` | 保留 NGINX，等待手动切换。 |
 | 携带网关的企业版，`WEB_GATEWAY=jumpwaf` | 明确要求 JumpWAF，启动失败时报告错误，不自动降级。 |
 
+安装器会把 `.env` 和 `compose/.env` 都链接到选定的 `config.txt`。更换 `JS_CONFIG_DIR` 后，安装器会修复旧链接。若其中一个路径是普通文件或目录，请先核对和备份，将所需设置合入 `config.txt`，移走冲突文件后再重试。
+
 企业版离线包需要包含同版本的两个 Web 镜像，清单中应有 `jumpwaf_revision`。安装器会核对镜像版本和提交号，在数据库迁移前使用临时配置、禁用网络的容器和实际网关程序完成预检。设置了 `WEB_ENABLED=0` 的节点不切换网关。
 
 升级前请备份应用数据、数据库、站点证书和已有的 `$VOLUME_DIR/jumpwaf` 目录。检查宿主机配置文件，默认路径为 `/opt/jumpserver/config/config.txt`。

@@ -222,6 +222,31 @@ OPENSSL
   fi
 }
 
+# Compose reads both the working directory and the project directory. Keep
+# both links on the selected config even when an installer directory is reused
+# for a restore or the old config no longer exists.
+function ensure_config_env_links() {
+  local config="$CONFIG_FILE" link
+  local -a links=("$PROJECT_DIR/.env" "$PROJECT_DIR/compose/.env")
+  if [[ "$config" != /* ]]; then config="$PROJECT_DIR/$config"; fi
+  [[ -f "$config" ]] || { log_error "Configuration file not found: $config"; return 1; }
+  for link in "${links[@]}"; do
+    if [[ -e "$link" && ! -L "$link" ]]; then
+      log_error "Refusing to replace $link. Back it up and move it aside before retrying."
+      return 1
+    fi
+  done
+  for link in "${links[@]}"; do
+    if [[ -L "$link" && "$(readlink "$link")" != "$config" ]]; then
+      unlink "$link" || return 1
+    fi
+    if [[ ! -L "$link" ]]; then
+      ln -s -- "$config" "$link" || return 1
+    fi
+    [[ "$link" -ef "$config" ]] || { log_error "Unexpected Compose configuration: $link"; return 1; }
+  done
+}
+
 function prepare_config() {
   local database_config database_config_name
   cd "${PROJECT_DIR}" || exit 1
@@ -238,12 +263,7 @@ function prepare_config() {
   else
     echo_check "${CONFIG_FILE}"
   fi
-  if [[ ! -f ".env" ]]; then
-    ln -s "${CONFIG_FILE}" .env
-  fi
-  if [[ ! -f "./compose/.env" ]]; then
-    ln -s "${CONFIG_FILE}" ./compose/.env
-  fi
+  ensure_config_env_links || return 1
 
   # Docker may have created a directory for a missing bind-mounted file.
   # Replace only an empty placeholder; keep anything else for inspection.

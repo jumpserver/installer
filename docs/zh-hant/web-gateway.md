@@ -11,6 +11,8 @@
 | 攜帶閘道器的企業版，`WEB_GATEWAY=nginx` | 保留 NGINX，等待手動切換。 |
 | 攜帶閘道器的企業版，`WEB_GATEWAY=jumpwaf` | 明確要求 JumpWAF，啟動失敗時報告錯誤，不自動降級。 |
 
+安裝程式會將 `.env` 與 `compose/.env` 都連結到選定的 `config.txt`。更換 `JS_CONFIG_DIR` 後，安裝程式會修復舊連結。若其中一個路徑是一般檔案或目錄，請先核對與備份，將所需設定合入 `config.txt`，移走衝突檔案後再重試。
+
 企業版離線包需要包含同版本的兩個 Web 映象，清單中應有 `jumpwaf_revision`。安裝器會核對映象版本和提交號，在資料庫遷移前使用臨時配置、禁用網路的容器和實際閘道器程式完成預檢。設定了 `WEB_ENABLED=0` 的節點不切換閘道器。
 
 升級前請備份應用資料、資料庫、站點證書和已有的 `$VOLUME_DIR/jumpwaf` 目錄。檢查宿主機配置檔案，預設路徑為 `/opt/jumpserver/config/config.txt`。

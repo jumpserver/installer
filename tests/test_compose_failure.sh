@@ -30,6 +30,7 @@ export COMPOSE_FAILURE_ROOT="${test_dir}"
 export COMPOSE_FAILURE_SOURCE="${TEST_ROOT}"
 cat >"${fixture}/scripts/utils.sh" <<'EOF'
 . "${COMPOSE_FAILURE_SOURCE}/scripts/gists/common.sh"
+. "${COMPOSE_FAILURE_SOURCE}/scripts/gists/conf.sh"
 . "${COMPOSE_FAILURE_SOURCE}/scripts/gists/jdmc.sh"
 . "${COMPOSE_FAILURE_SOURCE}/scripts/gists/web-gateway.sh"
 . "${COMPOSE_FAILURE_SOURCE}/scripts/gists/postgresql-upgrade-standalone.sh"

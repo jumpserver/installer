@@ -11,6 +11,8 @@
 | Bundled enterprise package, `WEB_GATEWAY=nginx` | Keep NGINX until an explicit switch. |
 | Bundled enterprise package, `WEB_GATEWAY=jumpwaf` | Require JumpWAF. Failure is reported without an automatic downgrade. |
 
+The installer maintains both `.env` and `compose/.env` as links to the selected `config.txt`. Reusing an installer with a different `JS_CONFIG_DIR` repairs stale links. If either path is a regular file or directory, review and back it up, merge required settings into `config.txt`, and move the conflicting path aside before retrying.
+
 The release needs both Web images from the same version. Check the package manifest for `jumpwaf_revision`. The installer validates the image revision and runs the actual gateway against a temporary configuration with networking disabled before the database migration. A node with `WEB_ENABLED=0` does not switch gateways. Keep application and database backups for a full release rollback.
 
 Set the host's `config.txt` before upgrading. The default path is `/opt/jumpserver/config/config.txt`. Confirm the existing `HTTP_PORT`, `HTTPS_PORT`, `SSL_CERTIFICATE` and `SSL_CERTIFICATE_KEY`. Keep the certificate and key under `nginx/cert`. A missing configured pair stops activation. A bundled example key is replaced by a locally generated identity for JumpWAF. On a fresh EE installation, the installer generates a unique self-signed certificate for localhost and the IPv4 and IPv6 loopback addresses. Upgrades preserve existing certificate and key files. Supply your own trusted certificate for user traffic.
