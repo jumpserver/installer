@@ -18,13 +18,56 @@
 - 核對 `HTTP_PORT`、`HTTPS_PORT`、`SSL_CERTIFICATE` 和 `SSL_CERTIFICATE_KEY`。證書和私鑰仍放在配置目錄下的 `nginx/cert`。指定的證書或金鑰缺失時預檢會停止。檢測到隨包示例金鑰時，JumpWAF 會生成本機獨立證書。正式使用前請換成使用者信任的證書。
 - 設定 `USE_LB=0` 時，將直接連線閘道器的負載均衡器地址寫入 `JUMPWAF_TRUSTED_PROXIES`，例如 `192.0.2.10/32,192.0.2.11/32`。限制入口只接受這些負載均衡器的流量，避免信任整個網路。`USE_LB=1` 使用直接連線方地址。
 - 未設定負載平衡器信任網段、仍在使用舊版基本驗證或國密憑證、發現不相容的 Web 掛載或缺少 Python 3.8 以上版本時，預檢會中止升級。原 NGINX 自訂指令和 TCP 連接埠需另行確認。
-- 在維護視窗操作。替換 Web 會斷開已有 WebSocket 連線。SSH、RDP、VNC、資料庫和 Docker 內部埠仍由原服務負責。獨立資料高可用節點由 JDMC 控制切換和寫入。
+- 在維護時段操作。重建 Web 會中斷經過它的 WebSocket 和 TCP 連線，並清空 UDP 工作階段。請先確認沒有正在進行的資產操作。獨立資料高可用節點仍由 JDMC 控制切換和寫入。
 
 當升級計畫使用 JumpWAF 時，資料庫備份失敗會停止無人值守升級，包括 JDMC 發起的升級。互動時直接按 Enter 或等待逾時也會停止。只有通過備份步驟後，安裝程式才會更新 JDMC 和虛擬應用程式資源。請先恢復備份能力。已驗證外部備份可還原時，可以明確確認繼續，或沿用 `SKIP_BACKUP_DB=1`。使用 NGINX 時保留原確認方式。
 
 新建備份目錄使用 `0700`，設定、資料庫和壓縮檔使用 `0600`。現有目錄與歷史備份權限保持不變，請檢查舊檔案權限和備份程式的讀取帳號。遇到同名檔案時會停止匯出並保留原件。
 
 啟用了 JumpWAF、Core 和本機 Redis 或資料庫時，整套停機會先停止已啟用的應用程式，等背景工作退出後再關閉儲存服務。如果應用程式無法停止，安裝程式會保留儲存服務，請檢查應用程式日誌再重試。單獨停止某個服務和 `stop ignore_db` 的行為維持不變。
+
+## TCP 與 UDP 入口
+
+啟用企業版閘道的節點由 `jms_web` 統一發佈外部應用程式連接埠。只遷移已啟用的服務，XRDP 預設關閉。主機的原有位址與連接埠繼續生效，例如 `KOKO_SSH_PORT=10.20.30.40:22222`。容器內仍可直連原服務。僅繫結回送位址的連接埠、主機 SSH、本機資料庫與快取維持原路徑。社群版沿用原有連接埠對應。
+
+| TCP | config.txt | JumpWAF | Docker |
+| --- | --- | --- | --- |
+| 2222 | `KOKO_SSH_PORT` | `koko-ssh` | `koko:2222` |
+| 5001 | `KOKO_WEB_PROXY_PORT` | `koko-web-proxy` | `koko:5001` |
+| 3389 | `RAZOR_RDP_PORT` | `razor-rdp` | `razor:3389` |
+| 5525 | `MAGNUS_PORT` | `magnus-database` | `razor:5525` |
+| 15900 | `NEC_VNC_PORT` | `nec-vnc` | `razor:15900` |
+| 3390 | `XRDP_PORT` | `xrdp` | `xrdp:3390` |
+
+閘道透過獨立的內部網路向 KoKo 和 Razor 傳送 PROXY v1。接收端只信任閘道在該網路上的單一 IPv4 位址。預設保留 `172.30.255.248/29`，若與現有網路衝突，請將 `JUMPWAF_STREAM_SUBNET` 設為未使用的私有 IPv4 /29。XRDP 使用原生通訊協定。
+
+用戶端預設直接連線。只有前端負載平衡器確實傳送 PROXY 標頭時，才一起設定 `JUMPWAF_TCP_PROXY_STREAMS=koko-ssh,razor-rdp` 與 `JUMPWAF_TCP_TRUSTED_PROXIES=192.0.2.10/32`，換成實際的接聽名稱與信任來源。指定的入口要求信任來源傳送 PROXY v1 或 v2，其他來源和缺少標頭的連線均會遭到拒絕。HTTP 代理標頭的信任設定獨立管理。
+
+預設不新增 UDP 連接埠。需要額外服務時，在 `config.txt` 同層目錄下建立 `jumpwaf/streams.json`。請將範例位址換成主機的實際位址及閘道能存取的上游。TCP 和 UDP 可共用相同的連接埠號。UDP 依工作階段選擇上游，轉送原始資料包。上游看到閘道位址，原用戶端位址可從閘道日誌查看。
+
+```json
+{
+  "branch-vpn": {
+    "protocol": "udp",
+    "published_address": "10.20.30.40:51820",
+    "endpoints": ["vpn-a:51820", "vpn-b:51820"],
+    "allow_cidrs": ["10.20.0.0/16"],
+    "idle_timeout_ms": 60000,
+    "max_sessions": 512
+  }
+}
+```
+
+安裝程式同時產生 Docker 對應與接聽設定。變更位址、通訊協定或連接埠後，請在維護時段依序執行下列命令。`streams` 會核對實際對應與執行中的接聽，再列出路徑。拓撲中的上游解析狀態與工作階段統計可協助排查。升級備份也會儲存 `streams.json`，整版還原時將該檔案還原至原設定目錄的 `jumpwaf/` 子目錄。
+
+```sh
+./jmsctl.sh gateway check
+./jmsctl.sh gateway apply
+./jmsctl.sh gateway streams
+./jmsctl.sh gateway ctl topology
+./jmsctl.sh gateway ctl logs --protocol tcp --limit 20
+./jmsctl.sh gateway ctl logs --protocol udp --limit 20
+```
 
 ## 升級與驗證
 
@@ -34,6 +77,7 @@
 ./jmsctl.sh upgrade
 ./jmsctl.sh start
 ./jmsctl.sh gateway status
+./jmsctl.sh gateway streams
 ./jmsctl.sh gateway ctl ready
 ```
 

@@ -2,6 +2,8 @@
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_helper.sh"
 cd "$TEST_ROOT"
+python3 -B tests/test_jumpwaf_streams.py
+printf 'PASS: stream plans, backend handover, trust boundaries and live publication checks\n'
 export JS_CONFIG_DIR="$TEST_TMP_ROOT/gateway-test"
 mkdir -p "$JS_CONFIG_DIR"
 cp config-example.txt "$JS_CONFIG_DIR/config.txt"
@@ -55,7 +57,16 @@ import json, sys
 services = json.load(open(sys.argv[1]))['services']
 web = services['web']
 assert web['image'] == 'offline/jms/jumpwaf:v5.3.0-rc.1-ee'
-assert sorted((int(p['published']), p['target']) for p in web['ports']) == [(19443, 443), (19880, 80)]
+assert sorted((int(p['published']), p['target']) for p in web['ports']) == [
+    (2222, 2222), (3389, 3389), (5001, 5001), (5525, 5525), (15900, 15900), (19443, 443), (19880, 80)]
+listeners = json.loads(web['environment']['JUMPWAF_STREAMS'])
+for backend in ('koko', 'razor'):
+    assert not services[backend].get('ports')
+    assert services[backend]['environment']['TRUSTED_PROXY_CIDRS'] == '172.30.255.250/32'
+assert len(listeners) == 5
+assert all(v['proxy_protocol'] == 'v1' for v in listeners.values())
+assert listeners['magnus-database']['endpoints'] == ['razor-jumpwaf:5525']
+assert listeners['nec-vnc']['endpoints'] == ['razor-jumpwaf:15900']
 assert web['read_only'] and sorted(web['cap_add']) == ['SETGID', 'SETUID']
 assert all(p['target'] not in ('/etc/nginx/cert', '/var/log/nginx') for p in web['volumes'])
 assert services['core']['environment']['JMS_JUMPWAF_SSO_ORIGIN'] == 'https://gateway.example:19443'
@@ -68,6 +79,33 @@ for name, svc in services.items():
     if name not in ('core', 'web'):
         assert '/run/jumpwaf-sso' not in destinations
 PY
+  (
+    set_config KOKO_WEB_PROXY_PORT 127.0.0.1:15001
+    set_config KOKO_SSH_PORT 192.0.2.10:22222
+    set_config RAZOR_ENABLED 0
+    cat >"$JS_CONFIG_DIR/jumpwaf/streams.json" <<'JSON'
+{"mesh":{"protocol":"udp","published_address":"192.0.2.10:22222","endpoints":["node-a:51820","node-b:51820"]}}
+JSON
+    cmd=$(get_docker_compose_cmd_line)
+    ${cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/split.json"
+    python3 - "$JS_CONFIG_DIR/split.json" <<'PY'
+import json, sys
+services = json.load(open(sys.argv[1]))["services"]
+def publications(service):
+    return {(p.get("host_ip"), int(p["published"]), p["protocol"], p["target"]) for p in services[service].get("ports", [])}
+assert "razor" not in services
+assert publications("koko") == {("127.0.0.1", 15001, "tcp", 5001)}
+assert ("192.0.2.10", 22222, "tcp", 2222) in publications("web")
+assert ("192.0.2.10", 22222, "udp", 22222) in publications("web")
+listeners = json.loads(services["web"]["environment"]["JUMPWAF_STREAMS"])
+assert sorted(listeners) == ["koko-ssh", "mesh"]
+assert listeners["mesh"]["endpoints"] == ["node-a:51820", "node-b:51820"]
+PY
+  )
+  set_config KOKO_SSH_PORT 2222
+  set_config KOKO_WEB_PROXY_PORT 5001
+  remove_config RAZOR_ENABLED
+  printf 'PASS: loopback isolation, host IP retention, disabled services and shared TCP/UDP numbers\n'
 fi
 printf 'PASS: single-gateway EE package keeps ports and separate issuer socket\n'
 
@@ -126,6 +164,8 @@ mkdir -p "$volume"/jumpwaf/{config,bootstrap}
 printf 'active\n' >"$volume"/jumpwaf/config/gateway.toml
 printf 'baseline\n' >"$volume"/jumpwaf/config/gateway.toml.installer-defaults
 printf 'do-not-copy\n' >"$volume"/jumpwaf/bootstrap/initial-password
+mkdir -p "$JS_CONFIG_DIR/jumpwaf"
+printf '{}\n' >"$JS_CONFIG_DIR/jumpwaf/streams.json"
 backup_config >/dev/null
 snapshot=$backup_config_file.jumpwaf
 file_mode() { python3 -c 'import os,stat,sys;print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode),"o"))' "$1"; }
@@ -134,7 +174,9 @@ for filename in gateway.toml gateway.toml.installer-defaults; do
   assert_eq 600 "$(file_mode "$snapshot/$filename")"
   cmp "$snapshot/$filename" "$volume/jumpwaf/config/$filename"
 done
-assert_eq 2 "$(find "$snapshot" -type f | awk 'END {print NR}')"
+assert_eq 3 "$(find "$snapshot" -type f | awk 'END {print NR}')"
+assert_eq 600 "$(file_mode "$snapshot/streams.json")"
+cmp "$snapshot/streams.json" "$JS_CONFIG_DIR/jumpwaf/streams.json"
 ln -sf ../bootstrap/initial-password "$volume"/jumpwaf/config/gateway.toml
 if python3 "$SCRIPT_DIR/jumpwaf-prepare.py" --backup "$volume" "$snapshot.bad" 2>/dev/null; then
   fail "gateway backups must not dereference a symlink"

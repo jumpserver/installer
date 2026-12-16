@@ -17,13 +17,56 @@ Set the host's `config.txt` before upgrading. The default path is `/opt/jumpserv
 
 - When `USE_LB=0`, set `JUMPWAF_TRUSTED_PROXIES` to the actual immediate proxy CIDRs, for example `192.0.2.10/32,192.0.2.11/32`. Restrict network access to those load balancers. Avoid a catch-all network. With `USE_LB=1`, the gateway uses the direct peer.
 - Resolve missing proxy trust, legacy basic authentication, GM/T certificates, custom Web mounts and the Python 3.8+ prerequisite before upgrading. Incompatible settings stop the upgrade. Review custom NGINX directives and TCP entry points separately.
-- Schedule a maintenance window. Replacing Web disconnects active WebSockets. SSH, RDP, VNC, database and internal Docker port ownership stays with the existing services. An independent-data HA handoff remains under JDMC control.
+- Schedule a maintenance window and drain active sessions. Recreating Web interrupts WebSockets and TCP connections and clears UDP sessions. JDMC still controls the handoff and writes in independent-data HA.
 
 When the upgrade selects JumpWAF, a failed database backup stops unattended upgrades, including JDMC. An empty answer or timeout also stops the upgrade. JDMC and virtual app files are updated only after the backup step has been accepted. Fix the backup first. If you have already verified an external restore point, you can explicitly confirm the prompt or use the existing `SKIP_BACKUP_DB=1` option. NGINX keeps its previous confirmation behavior.
 
 New backup directories use mode `0700`. Configuration and database exports use `0600`, including compressed files. Existing directories and older files keep their permissions. Check historical backups and adjust backup-agent access if required. A duplicate name stops the export and preserves the existing file.
 
 On a JumpWAF installation with Core and local Redis or a local database, a full stack shutdown first stops the enabled applications together. This keeps storage available while workers finish. If that step fails, inspect the application logs before retrying. The installer will leave storage running. A targeted service stop and `stop ignore_db` retain their existing behavior.
+
+## TCP and UDP listeners
+
+With the enterprise gateway enabled, `jms_web` publishes the external ports of enabled applications. XRDP is disabled by default. Existing host IPs and port numbers still apply, including mappings such as `KOKO_SSH_PORT=10.20.30.40:22222`. Containers retain their original direct paths. Loopback-only application bindings, host SSH, local databases and caches retain their existing publishers. CE keeps its original port mappings.
+
+| TCP | config.txt | JumpWAF | Docker |
+| --- | --- | --- | --- |
+| 2222 | `KOKO_SSH_PORT` | `koko-ssh` | `koko:2222` |
+| 5001 | `KOKO_WEB_PROXY_PORT` | `koko-web-proxy` | `koko:5001` |
+| 3389 | `RAZOR_RDP_PORT` | `razor-rdp` | `razor:3389` |
+| 5525 | `MAGNUS_PORT` | `magnus-database` | `razor:5525` |
+| 15900 | `NEC_VNC_PORT` | `nec-vnc` | `razor:15900` |
+| 3390 | `XRDP_PORT` | `xrdp` | `xrdp:3390` |
+
+KoKo and Razor receive PROXY v1 on an internal network and trust only the gateway's single IPv4 address there. Reserve `172.30.255.248/29` or set `JUMPWAF_STREAM_SUBNET` to another unused private IPv4 /29. XRDP uses its native protocol.
+
+Clients connect directly by default. Only when a load balancer sends PROXY headers, set both `JUMPWAF_TCP_PROXY_STREAMS=koko-ssh,razor-rdp` and `JUMPWAF_TCP_TRUSTED_PROXIES=192.0.2.10/32` with the actual listeners and peer networks. Selected listeners require PROXY v1 or v2 from those trusted peers. They reject other peers and missing headers. HTTP forwarding trust is independent.
+
+No extra UDP port opens by default. To publish additional services, create `jumpwaf/streams.json` relative to the directory containing `config.txt`. Use an IP on this host and upstream addresses reachable from Web. TCP and UDP can use the same port number. UDP keeps each session on one upstream and relays the original datagrams. Upstreams see the gateway address. Consult gateway access logs for the original client address.
+
+```json
+{
+  "branch-vpn": {
+    "protocol": "udp",
+    "published_address": "10.20.30.40:51820",
+    "endpoints": ["vpn-a:51820", "vpn-b:51820"],
+    "allow_cidrs": ["10.20.0.0/16"],
+    "idle_timeout_ms": 60000,
+    "max_sessions": 512
+  }
+}
+```
+
+The installer generates the Compose publications and the listener configuration together. After changing a bind address, protocol or port, run the commands below in a maintenance window. The `streams` command compares actual publications and running listeners before printing the paths. Inspect topology for resolved endpoints and session counts. The upgrade snapshot includes `streams.json` when present. During full recovery restore that file under `jumpwaf/` in the original configuration directory.
+
+```sh
+./jmsctl.sh gateway check
+./jmsctl.sh gateway apply
+./jmsctl.sh gateway streams
+./jmsctl.sh gateway ctl topology
+./jmsctl.sh gateway ctl logs --protocol tcp --limit 20
+./jmsctl.sh gateway ctl logs --protocol udp --limit 20
+```
 
 ## Run and verify
 
@@ -33,6 +76,7 @@ From the new installer directory, use the standard upgrade sequence. For a fresh
 ./jmsctl.sh upgrade
 ./jmsctl.sh start
 ./jmsctl.sh gateway status
+./jmsctl.sh gateway streams
 ./jmsctl.sh gateway ctl ready
 ```
 

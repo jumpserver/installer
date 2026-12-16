@@ -244,7 +244,7 @@ function get_docker_compose_services() {
 }
 
 function get_docker_compose_cmd_line() {
-  local gateway=nginx
+  local gateway=nginx stream_overlay
   postgresql_upgrade_start_guard || return 1
   ignore_db=${1-}
   use_ipv6=$(get_config USE_IPV6)
@@ -314,6 +314,11 @@ function get_docker_compose_cmd_line() {
     fi
   fi
 
+  if [[ "$gateway" == jumpwaf ]]; then
+    stream_overlay=$(gateway_stream_plan) || return 1
+    [[ -n "$stream_overlay" && "$stream_overlay" != *[[:space:]]* ]] || return 1
+    cmd+=" -f $stream_overlay"
+  fi
   echo "${cmd}"
 }
 

@@ -31,7 +31,7 @@ function usage() {
   echo
   echo "Management Commands: "
   if gateway_bundled; then
-    echo "  gateway status|check|render|apply|console|ctl   Manage the EE web gateway"
+    echo "  gateway status|streams|check|render|apply|console|ctl   Manage the EE gateway"
   fi
   if is_enterprise_edition; then
     echo "  video-worker export DIRECTORY   Prepare an offline worker for a separate node"
@@ -111,6 +111,9 @@ function start_applications() {
     gen_safe_config >/dev/null || return 1
   fi
   compose_cmd=$(get_docker_compose_cmd_line) || return 1
+  if [[ -z "$service" || "$service" == web ]]; then
+    handoff_gateway_streams "$compose_cmd" || return 1
+  fi
   if [[ -n "$service" ]]; then
     [[ "$service" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || return 2
     if [[ "$operation" == restart ]]; then
@@ -297,7 +300,7 @@ function check_ha_handoff() {
   state=$(get_current_jdmc_data_dir) || return 1
   case "$action" in
     status|tail|help|h|-h|--help|version|show_services|check_update) return 0 ;;
-    gateway) if [[ "${target:-status}" == status ]]; then return 0; fi ;;
+    gateway) if [[ "${target:-status}" == status || "$target" == streams ]]; then return 0; fi ;;
   esac
   can_manage_existing_jdmc || [[ -d "$state/ha-state" ]] || return 0
   reserve_jdmc_writers || return 1

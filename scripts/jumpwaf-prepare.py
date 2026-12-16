@@ -152,7 +152,7 @@ def read_regular(path, limit):
         return data
 
 
-def backup_policy(volume, destination):
+def backup_policy(volume, destination, config=None):
     """Snapshot the exact editable policy and comparison baseline, never the bootstrap password."""
     volume, destination = Path(volume), Path(destination)
     active = volume/"jumpwaf/config"
@@ -164,6 +164,16 @@ def backup_policy(volume, destination):
             files[name] = read_regular(active/name, 4 * 1024 * 1024)
         except FileNotFoundError:
             continue
+    if config:
+        # User input is external to the daemon volume. No generated overlays
+        # are needed for disaster recovery, and upgrades never edit this file.
+        folder = Path(config)/"jumpwaf"
+        if folder.is_symlink():
+            raise ValueError("unexpected link in stream configuration path")
+        try:
+            files["streams.json"] = read_regular(folder/"streams.json", 131072)
+        except FileNotFoundError:
+            pass
     if not files:
         return
     # A private sibling directory keeps the ordinary config backup format intact.
@@ -258,7 +268,13 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
         compose.extend(["-f", str(installer/"compose/web.jumpwaf.https.yml")])
     if os.getenv("HTTP_PORT") not in (None, "", "0"):
         compose.extend(["-f", str(installer/"compose/web.http.yml")])
-    service = json.loads(subprocess.check_output([*compose, "config", "--format", "json"]))["services"]["web"]
+    overlay = os.environ.get("JUMPWAF_STREAM_OVERLAY")
+    if overlay:
+        compose.extend(["-f", overlay])
+    # Only Web is part of this probe. Receiver overrides deliberately omit
+    # their image and secrets. The complete model is checked by Compose.
+    service = json.loads(subprocess.check_output(
+        [*compose, "config", "--no-consistency", "--no-env-resolution", "--format", "json"]))["services"]["web"]
     if service["image"] != image:
         raise ValueError("Compose gateway image differs from the selected image")
     env = service["environment"]
@@ -288,7 +304,7 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
                 "-v", f"{tls}:/var/lib/jumpwaf/tls:ro",
                 "--tmpfs", "/var/log/jumpwaf:rw,nosuid,nodev,uid=65534,gid=65534,mode=0700",
                 "--tmpfs", "/opt/jumpserver/data:rw,nosuid,nodev,uid=65534,gid=65534,mode=0700"]
-        for host in ("core", "koko", "razor"):
+        for host in ("core", "koko", "razor", "koko-jumpwaf", "razor-jumpwaf", "xrdp"):
             args.extend(["--add-host", f"{host}:127.0.0.1"])
         for key, value in env.items():
             if value is not None:

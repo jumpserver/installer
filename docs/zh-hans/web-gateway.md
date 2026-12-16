@@ -18,13 +18,56 @@
 - 核对 `HTTP_PORT`、`HTTPS_PORT`、`SSL_CERTIFICATE` 和 `SSL_CERTIFICATE_KEY`。证书和私钥仍放在配置目录下的 `nginx/cert`。指定的证书或密钥缺失时预检会停止。检测到随包示例密钥时，JumpWAF 会生成本机独立证书。正式使用前请换成用户信任的证书。
 - 设置 `USE_LB=0` 时，将直接连接网关的负载均衡器地址写入 `JUMPWAF_TRUSTED_PROXIES`，例如 `192.0.2.10/32,192.0.2.11/32`。限制入口只接受这些负载均衡器的流量，避免信任整个网络。`USE_LB=1` 使用直接连接方地址。
 - 未配置负载均衡器可信网段、仍在使用旧版基础认证或国密证书、发现不兼容的 Web 挂载、缺少 Python 3.8 及以上版本时，预检会中止升级。原 NGINX 自定义指令和 TCP 端口需单独核对。
-- 在维护窗口操作。替换 Web 会断开已有 WebSocket 连接。SSH、RDP、VNC、数据库和 Docker 内部端口仍由原服务负责。独立数据高可用节点由 JDMC 控制切换和写入。
+- 在维护窗口操作。重建 Web 会断开经过它的 WebSocket 和 TCP 会话，并清空 UDP 会话。请先确认没有正在进行的资产操作。独立数据高可用节点仍由 JDMC 控制切换和写入。
 
 当升级计划使用 JumpWAF 时，数据库备份失败会停止无人值守升级，包括 JDMC 发起的升级。交互时直接回车或等待超时也会停止。只有通过备份步骤后，安装器才会更新 JDMC 和虚拟应用资源。请先恢复备份能力。已核验外部备份可恢复时，可以明确确认继续，或沿用 `SKIP_BACKUP_DB=1`。使用 NGINX 时保留原确认方式。
 
 新建备份目录使用 `0700`，配置、数据库和压缩文件使用 `0600`。已有目录与历史备份权限保持不变，请检查旧文件权限和备份程序的读取账号。遇到同名文件时会停止导出并保留原件。
 
 启用了 JumpWAF、Core 和本机 Redis 或数据库时，整套停机先停止已启用的应用，等后台任务退出后再关闭存储。应用停止失败时，安装器会保持存储运行，请检查应用日志再重试。单独停止某个服务和 `stop ignore_db` 的行为保持不变。
+
+## TCP 和 UDP 入口
+
+启用企业版网关的节点由 `jms_web` 统一发布外部应用端口。只迁移已启用的服务，XRDP 默认关闭。已有宿主机地址和端口继续生效，例如 `KOKO_SSH_PORT=10.20.30.40:22222`。容器内部仍可直连原服务。仅绑定回环地址的应用端口、宿主机 SSH、本地数据库和缓存保持原路径。社区版沿用原有端口映射。
+
+| TCP | config.txt | JumpWAF | Docker |
+| --- | --- | --- | --- |
+| 2222 | `KOKO_SSH_PORT` | `koko-ssh` | `koko:2222` |
+| 5001 | `KOKO_WEB_PROXY_PORT` | `koko-web-proxy` | `koko:5001` |
+| 3389 | `RAZOR_RDP_PORT` | `razor-rdp` | `razor:3389` |
+| 5525 | `MAGNUS_PORT` | `magnus-database` | `razor:5525` |
+| 15900 | `NEC_VNC_PORT` | `nec-vnc` | `razor:15900` |
+| 3390 | `XRDP_PORT` | `xrdp` | `xrdp:3390` |
+
+网关通过独立的内部网络向 KoKo 和 Razor 发送 PROXY v1。两个接收端只信任网关在该网络上的单个 IPv4 地址。默认预留 `172.30.255.248/29`，若与现有网络冲突，请将 `JUMPWAF_STREAM_SUBNET` 设置为未占用的私有 IPv4 /29。XRDP 使用原生协议。
+
+客户端默认直连。只有前置负载均衡器确实发送 PROXY 头时，才一起设置 `JUMPWAF_TCP_PROXY_STREAMS=koko-ssh,razor-rdp` 和 `JUMPWAF_TCP_TRUSTED_PROXIES=192.0.2.10/32`，替换为实际监听名称和可信来源。被选中的入口要求可信来源发送 PROXY v1 或 v2，其他来源和缺少头的连接均拒绝。HTTP 代理头的信任配置单独管理。
+
+默认不新增 UDP 端口。需要额外服务时，在 `config.txt` 同级目录下创建 `jumpwaf/streams.json`。示例地址需要替换为本机实际拥有的地址和网关能访问的上游。TCP 和 UDP 可复用相同端口号。UDP 按会话选择上游，转发原始数据报，上游看到网关地址，原客户端地址可在网关日志中查看。
+
+```json
+{
+  "branch-vpn": {
+    "protocol": "udp",
+    "published_address": "10.20.30.40:51820",
+    "endpoints": ["vpn-a:51820", "vpn-b:51820"],
+    "allow_cidrs": ["10.20.0.0/16"],
+    "idle_timeout_ms": 60000,
+    "max_sessions": 512
+  }
+}
+```
+
+安装器同时生成 Docker 映射和监听配置。变更监听地址、协议或端口后，在维护窗口内按顺序执行以下命令。`streams` 会核对实际映射和运行中的监听，再输出链路。拓扑中的上游解析状态和会话统计可帮助定位故障。升级备份也会保存 `streams.json`，整版恢复时将该文件还原至原配置目录的 `jumpwaf/` 子目录。
+
+```sh
+./jmsctl.sh gateway check
+./jmsctl.sh gateway apply
+./jmsctl.sh gateway streams
+./jmsctl.sh gateway ctl topology
+./jmsctl.sh gateway ctl logs --protocol tcp --limit 20
+./jmsctl.sh gateway ctl logs --protocol udp --limit 20
+```
 
 ## 升级与验证
 
@@ -34,6 +77,7 @@
 ./jmsctl.sh upgrade
 ./jmsctl.sh start
 ./jmsctl.sh gateway status
+./jmsctl.sh gateway streams
 ./jmsctl.sh gateway ctl ready
 ```
 

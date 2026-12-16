@@ -66,8 +66,23 @@ function gateway_incompatibility() {
   return 0
 }
 
+# Use the same immutable overlay for Compose, the isolated upgrade probe and
+# the Web adapter. No CLI command may put publications back on a backend.
+function gateway_stream_plan() {
+  local enabled
+  local -a app_services
+  enabled=$(get_enabled_services) || return 1
+  read -r -a app_services <<<"$enabled"
+  python3 "$SCRIPT_DIR/jumpwaf-streams.py" "$CONFIG_FILE" "$@" --services "${app_services[@]}"
+}
+
 function gateway_prepare_files() {
   local mode=$1 image=$2 jdmc callback
+  local -x JUMPWAF_STREAM_OVERLAY=
+  case "$mode" in
+    --check|--probe) JUMPWAF_STREAM_OVERLAY=$(gateway_stream_plan --verify) || return 1 ;;
+    --render) JUMPWAF_STREAM_OVERLAY=$(gateway_stream_plan) || return 1 ;;
+  esac
   jdmc=$(get_config_or_env JUMPWAF_JDMC_CERT)
   # JDMC presents its persistent callback identity for jdmc.host.internal,
   # independent of the public site certificate and its rotations.
@@ -95,6 +110,10 @@ function check_web_gateway() {
   if [[ -n "${JUMPWAF_REVISION:-}" ]] &&
       [[ "$(docker image inspect -f '{{index .Config.Labels "org.jumpserver.gateway.revision"}}' "$image")" != "$JUMPWAF_REVISION" ]]; then
     log_error "Gateway image revision differs from the installed release"
+    return 1
+  fi
+  if [[ "$(docker image inspect -f '{{index .Config.Labels "org.jumpserver.gateway.streams"}}' "$image")" != 1 ]]; then
+    log_error "This EE release needs a gateway image with managed TCP/UDP listeners"
     return 1
   fi
   gateway_prepare_files --check "$image" || {
@@ -167,13 +186,34 @@ function check_gateway_health() {
     log_error "The running jms_web does not match the selected gateway"
     return 1
   }
+  if [[ "$desired" == jumpwaf ]]; then
+    gateway_stream_plan --live >/dev/null || return 1
+  fi
+}
+
+# Only re-create live receivers whose publications or trust network actually
+# change. Do not start disabled or previously stopped services on an HA node.
+function handoff_gateway_streams() {
+  local cmd=$1 names
+  local -a targets
+  gateway_enabled || return 0
+  names=$(gateway_stream_plan --handoff) || return 1
+  [[ -n "$names" ]] || return 0
+  read -r -a targets <<<"$names"
+  echo "Updating JumpWAF port ownership: $names"
+  if [[ "${targets[0]}" == web ]]; then
+    ${cmd} stop web || return 1
+    targets=("${targets[@]:1}")
+  fi
+  ${cmd} up -d --wait --wait-timeout "$(get_config CONTAINER_HEALTH_TIMEOUT 300)" --pull never --no-deps "${targets[@]}"
 }
 
 function apply_gateway() {
   local cmd has_socket=0 need_socket=0 desired_origin= current_origin=
   cmd=$(get_docker_compose_cmd_line) || return 1
   prepare_web_gateway "" || return 1
-  # Keep the other components and the host port mappings in place.
+  # Release old host ports before Docker tries to publish them on Web.
+  handoff_gateway_streams "$cmd" || return 1
   ${cmd} up -d --pull never --no-deps web || return 1
   check_gateway_health jumpwaf || return 1
   # Reconcile the isolated ticket issuer mount only if Core has or needs it.
@@ -249,6 +289,7 @@ function manage_web_gateway() {
       fi
       ;;
     check) check_web_gateway && log_success 'JumpWAF preflight passed' ;;
+    streams) gateway_stream_plan --live ;;
     render) gateway_prepare_files --render "$image" ;;
     jumpwaf|apply)
       local planned_gateway
@@ -272,6 +313,6 @@ function manage_web_gateway() {
         -v "$base/config:/etc/jumpwaf/config:ro" -v "$base/run:/run/jumpwaf:ro" \
         -e "JUMPWAF_CONSOLE_PORT=$(get_config_or_env JUMPWAF_CONSOLE_PORT 39090)" "$image" console
       ;;
-    *) log_error 'Usage: ./jmsctl.sh gateway status|check|render|apply|console|ctl'; return 2 ;;
+    *) log_error 'Usage: ./jmsctl.sh gateway status|streams|check|render|apply|console|ctl'; return 2 ;;
   esac
 }
