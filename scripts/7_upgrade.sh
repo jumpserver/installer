@@ -280,7 +280,11 @@ function upgrade_config() {
   migrate_database_expose_config
   migrate_internal_mysql_business_account || return 1
   check_and_set_config "USE_LB" "1"
-  check_and_set_config "VERIFY_EXTERNAL_SSL" "false"
+  # Core verifies external TLS certificates by default. A gateway migration
+  # must not introduce an opt-out. Preserve legacy packages' upgrade behavior.
+  if ! gateway_bundled; then
+    check_and_set_config "VERIFY_EXTERNAL_SSL" "false"
+  fi
   # XPACK
   use_xpack=$(get_config_or_env USE_XPACK)
   if [[ "${use_xpack}" == "1" ]]; then

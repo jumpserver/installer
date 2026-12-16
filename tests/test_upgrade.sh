@@ -122,6 +122,31 @@ assert_eq 'example.com,*.example.org,localhost,127.0.0.1' "$(get_config WEB_PROX
 printf 'PASS: upgrade adds and preserves Koko Web Proxy configuration\n'
 
 (
+  # Run the same config migration as a real upgrade, with Docker stubbed above.
+  export JS_CONFIG_DIR="$test_dir/tls"
+  mkdir -p "$JS_CONFIG_DIR"
+  cp "$CONFIG_FILE" "$JS_CONFIG_DIR/config.txt"
+  CONFIG_FILE="$JS_CONFIG_DIR/config.txt"
+  export VERSION=v5.3.0-ee JUMPWAF_BUNDLED=1 USE_XPACK=1
+  unset VERIFY_EXTERNAL_SSL
+  remove_config VERIFY_EXTERNAL_SSL
+  upgrade_config
+  assert_eq '0' "$(has_config VERIFY_EXTERNAL_SSL)" 'EE must inherit Core external TLS verification'
+  for value in true false; do
+    set_config VERIFY_EXTERNAL_SSL "$value"
+    upgrade_config
+    assert_eq "$value" "$(get_config VERIFY_EXTERNAL_SSL)" 'preserve an explicit verification policy'
+  done
+  VERSION=v5.3.0-ce
+  USE_XPACK=0
+  JUMPWAF_BUNDLED=0
+  remove_config VERIFY_EXTERNAL_SSL
+  upgrade_config
+  assert_eq 'false' "$(get_config VERIFY_EXTERNAL_SSL)" 'legacy upgrade behavior must remain unchanged'
+)
+printf 'PASS: EE gateway upgrades retain the external TLS verification policy\n'
+
+(
   docker_calls="${test_dir}/obsolete-docker-calls"
   mock_container_names=$'jms_lion\njms_facelive\njms_panda\njms_xrdp\njms_lion_backup\njms_core\njms_postgresql'
   fail_action=''
