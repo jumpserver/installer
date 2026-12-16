@@ -1,0 +1,11 @@
+services:
+  video-worker:
+    environment:
+      SSL_CERT_FILE: /etc/jumpserver/core-ca.crt
+    volumes:
+      - type: bind
+        source: ./core-ca.crt
+        target: /etc/jumpserver/core-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false

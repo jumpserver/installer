@@ -33,7 +33,7 @@ assert_contains "${default_config}" 'KAEL_ENABLED: "1"'
 assert_contains "${default_config}" 'published: "5001"' 'Koko Web Proxy must publish the configured external port'
 assert_contains "${default_config}" 'target: 5001' 'Koko Web Proxy must use container port 5001'
 assert_contains "${default_config}" 'WEB_PROXY_BIND_HOST: 0.0.0.0' 'Koko Web Proxy must listen on the container network'
-assert_contains "${default_config}" 'VIDEO_WORKER_HOST: http://video-worker:9000' 'KoKo must use the actual worker Compose service name'
+[[ "${default_config}" != *'http://video-worker:9000'* ]] || fail 'implicit local worker host'
 if [[ "${default_config}" == *'jms_ai'* ]]; then
   fail 'rendered Compose config must not contain the removed AI service'
 fi
@@ -117,10 +117,10 @@ all_features_config=$(
   export JS_CONFIG_DIR="${test_dir}"
   . ./scripts/utils.sh
   compose_cmd=$(get_docker_compose_cmd_line)
-  assert_contains "${compose_cmd}" 'compose/video-worker.yml'
+  [[ "$compose_cmd" != *video-worker.yml* ]] || fail 'EE must never compose Video Worker'
   ${compose_cmd} --env-file "${CONFIG_FILE}" config
 )
-assert_contains "${all_features_config}" 'jms_video-worker' 'rendered compose config must contain video-worker'
+[[ "$all_features_config" != *jms_video-worker* ]] || fail 'EE started a local worker'
 
 offline_manifest=$(
   cd "${TEST_ROOT}"
@@ -286,12 +286,10 @@ external_worker_manifest=$(
   cd "${TEST_ROOT}"
   export JS_CONFIG_DIR="${test_dir}"
   . ./scripts/utils.sh
-  get_offline_image_manifest
+  VERSION=dev-ee get_offline_image_manifest
 )
-if [[ "${external_worker_manifest}" == *'/video-worker:'* ]]; then
-  fail 'disabled local worker must not be packed into the offline image manifest'
-fi
-printf 'PASS: external worker routing disables only the local container and image\n'
+assert_contains "$external_worker_manifest" '/video-worker:dev-ee'
+printf 'PASS: EE external routing keeps a worker distribution archive without local runtime\n'
 
 (
   cd "${TEST_ROOT}"

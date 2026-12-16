@@ -331,7 +331,7 @@ printf 'PASS: failed JumpWAF backups require explicit confirmation or a prearran
 
     : >"$BACKUP_EVENTS"
     (BACKUP_RESULT=0; main) </dev/null >"$test_dir/continue.log" 2>&1
-    assert_eq $'backup\nresources\njdmc-deploy\ngateway\nstop\nmigrations\nremove\n'"rmi -f $listed_image" "$(cat "$BACKUP_EVENTS")"
+    assert_eq $'backup\nresources\njdmc-deploy\ngateway\nstop\nmigrations\nremove' "$(cat "$BACKUP_EVENTS")"
   )
   printf 'PASS: JumpWAF upgrades wait for a backup before updating JDMC and virtual app resources\n'
 

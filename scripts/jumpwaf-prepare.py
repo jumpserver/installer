@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 
 SERVICE_ID = 65534
 
@@ -175,40 +176,79 @@ def backup_policy(volume, destination):
     print(f"Gateway policy backup: {destination}")
 
 
-def publish_verification_files(data, public, legacy=False):
+def check_installer(folder):
+    """Only execute the installed, root-controlled release, never a path from config.txt."""
+    root = Path(folder)
+    if not root.is_absolute() or root.resolve(strict=True) != root:
+        raise ValueError("Invalid installed release path")
+    for path in [*root.parents, root, root/"jmsctl.sh", root/"static.env", root/"scripts",
+                 root/"compose", *(root/"scripts").rglob("*.sh"), *(root/"scripts").rglob("*.py"),
+                 *(p for p in (root/"scripts").rglob("*") if p.is_dir() or p.is_symlink()),
+                 *(root/"compose").glob("*.yml")]:
+        info = path.lstat()
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) or info.st_uid != 0:
+            raise ValueError(f"Untrusted previous installer path: {path}")
+        if info.st_mode & 0o002 or (info.st_gid != 0 and info.st_mode & 0o020):
+            raise ValueError(f"Writable previous installer path: {path}")
+
+
+def restore_policy(volume, source):
+    active = Path(volume)/"jumpwaf/config"
+    source = Path(source)
+    if not active.is_absolute() or active.parent.is_symlink() or active.is_symlink() or source.is_symlink():
+        raise ValueError("Invalid policy restore path")
+    for name in ("gateway.toml", "gateway.toml.installer-defaults"):
+        if (source/name).exists():
+            replace(active/name, read_regular(source/name, 4 * 1024 * 1024), 0o640, SERVICE_ID)
+        elif (active/name).exists():
+            (active/name).unlink()
+
+
+def publish_verification_files(data, public):
     # Mount only these three trees and verification files. Existing installations
     # may have a root-only Core data directory, which must remain root-only.
-    directory(public, 0o755 if legacy else 0o750, 0, SERVICE_ID)
+    directory(public, 0o750, 0, SERVICE_ID)
     for name in ("media", "static", ".well-known"):
         ensure_tree(data, name)
         ensure_tree(public, name)
     kept = set()
     for source in data.glob("WW_verify_*.txt"):
         if re.fullmatch(r"WW_verify_[A-Za-z0-9_-]+\.txt", source.name):
-            replace(public/source.name, read_regular(source, 65536), 0o644 if legacy else 0o640, SERVICE_ID)
+            replace(public/source.name, read_regular(source, 65536), 0o640, SERVICE_ID)
             kept.add(source.name)
     for path in public.glob("WW_verify_*.txt"):
         if path.name not in kept:
             path.unlink()
 
 
-def prepare_nginx_public(volume):
-    volume = Path(volume)
-    if not volume.is_absolute():
-        raise ValueError("VOLUME_DIR must be an absolute path")
-    data = ensure_tree(volume, "core", "data")
-    version = data/"version.txt"
-    if version.is_symlink() or (version.exists() and not version.is_file()):
-        raise ValueError(f"invalid version file: {version}")
-    if not version.exists():
-        replace(version, b"", 0o644, 0)
-    public = ensure_tree(volume, "nginx", "data")/"public"
-    publish_verification_files(data, public, legacy=True)
-    # Docker needs an existing mountpoint below the read-only parent.
-    replace(public/"version.txt", b"", 0o644, 0)
+def probe_startup(args, service):
+    # Stopped/HA nodes must not publish host ports or join an existing network.
+    # Exercise the packaged entrypoint and readiness command in disposable mounts.
+    args = args.copy()
+    args[args.index("--user") + 1] = service["user"]
+    args += ["--cap-add", "SETUID", "--cap-add", "SETGID", "--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
+             "--tmpfs", "/run/jumpwaf-bootstrap:rw,uid=0,gid=0,mode=0700"]
+    for path in ("/run/jumpwaf", "/run/jumpwaf-sso", "/var/lib/jumpwaf"):
+        args += ["--tmpfs", f"{path}:rw,nosuid,nodev,uid=65534,gid=65534,mode=0700"]
+    check = service["healthcheck"]["test"]
+    if check[0] != "CMD":
+        raise ValueError("Expected a gateway readiness command")
+    cid = subprocess.check_output([*args, "-d", service["image"]], text=True).strip()
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if subprocess.run(["docker", "exec", cid, *check[1:]], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=6).returncode == 0:
+                return
+            if subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}", cid]).strip() != b"true":
+                break
+            time.sleep(1)
+        raise ValueError("Gateway runtime probe failed")
+    finally:
+        subprocess.run(["docker", "rm", "-f", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def check_migration(volume, config, image, https, cert, key, jdmc, server_names, render=False):
+def check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode):
     # Use the exact Compose environment of Web, without other services' secrets.
     # Never mount a live writable volume, socket, or any Core data in a preflight.
     installer = Path(__file__).resolve().parent.parent
@@ -253,7 +293,9 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
         for key, value in env.items():
             if value is not None:
                 args.extend(["-e", f"{key}={value}"])
-        result = subprocess.run([*args, image, "render" if render else "check-migration"])
+        if mode == "--probe":
+            return probe_startup(args, service)
+        result = subprocess.run([*args, image, "render" if mode == "--render" else "check-migration"])
         if result.returncode:
             candidate = conf/"gateway.toml.installer-candidate"
             if candidate.is_file():
@@ -268,8 +310,8 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
     volume, config = Path(volume), Path(config)
     if not volume.is_absolute() or not config.is_absolute():
         raise ValueError("VOLUME_DIR and CONFIG_DIR must be absolute paths")
-    if mode in ("--check", "--render"):
-        return check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode == "--render")
+    if mode in ("--check", "--render", "--probe"):
+        return check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode)
     if not volume.is_dir():
         raise ValueError("VOLUME_DIR must be an existing directory")
     # JDMC enumerates its existing web log tree. Only the new subdirectory
@@ -315,11 +357,14 @@ if __name__ == "__main__":
         if sys.argv[1] == "--backup":
             backup_policy(*sys.argv[2:])
             sys.exit(0)
-        if sys.argv[1] == "--nginx-public":
-            prepare_nginx_public(sys.argv[2])
+        if sys.argv[1] == "--check-installer":
+            check_installer(*sys.argv[2:])
             sys.exit(0)
-        if sys.argv[1] not in ("--check", "--render", "--prepare"):
+        if sys.argv[1] == "--restore-policy":
+            restore_policy(*sys.argv[2:])
+            sys.exit(0)
+        if sys.argv[1] not in ("--check", "--render", "--prepare", "--probe"):
             sys.exit("expected --check or --prepare")
         main(*sys.argv[2:], mode=sys.argv[1])
-    except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:
         sys.exit(f"JumpWAF preparation failed: {exc}")

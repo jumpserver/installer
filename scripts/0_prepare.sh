@@ -91,9 +91,9 @@ function prepare_image_files() {
   fi
   rm -f "${IMAGE_DIR}"/*
 
-  # Include optional OpenBao and remote Panda images for later offline use.
-  local INCLUDE_OPENBAO_IMAGE=1 INCLUDE_PANDA_IMAGE=1
-  export INCLUDE_OPENBAO_IMAGE INCLUDE_PANDA_IMAGE
+  # Include optional OpenBao and remote Panda and Video Worker images for later offline use.
+  local INCLUDE_OPENBAO_IMAGE=1 INCLUDE_PANDA_IMAGE=1 INCLUDE_VIDEO_WORKER_IMAGE=1
+  export INCLUDE_OPENBAO_IMAGE INCLUDE_PANDA_IMAGE INCLUDE_VIDEO_WORKER_IMAGE
 
   if ! pull_images; then
     log_error "$(gettext 'Failed to pull Docker images')"
@@ -140,6 +140,22 @@ function prepare_image_files() {
       if ! docker save "${save_images[${index}]}" | zstd -f -q -o "${save_paths[${index}]}"; then
         rm -f "${save_paths[${index}]}" "${save_sha256_paths[${index}]}"
         exit 1
+      fi
+      if [[ "${save_images[${index}]}" == */video-worker:* || "${save_images[${index}]}" == */jumpwaf:* ]]; then
+        path=${save_paths[$index]}
+        (cd "$IMAGE_DIR" && sha256sum -- "${path##*/}") >"$path.sha256" || exit 1
+        # A containerd-based Docker host and a classic store can report
+        # different IDs for the same single-platform archive.
+        zstd -dc "$path" | tar -xOf - manifest.json | python3 -c '
+import json, re, sys
+configs = {entry["Config"] for entry in json.load(sys.stdin)}
+if len(configs) != 1:
+    sys.exit("expected a single-platform archive")
+match = re.fullmatch(r"(?:blobs/sha256/)?([0-9a-f]{64})(?:\.json)?", configs.pop())
+if not match:
+    sys.exit("invalid config digest")
+print("sha256:" + match.group(1))
+' >"${path%.zst}.config.sha256" || exit 1
       fi
       if ! printf '%s\n' "${save_ids[${index}]}" >"${save_sha256_paths[${index}]}"; then
         rm -f "${save_paths[${index}]}" "${save_sha256_paths[${index}]}"

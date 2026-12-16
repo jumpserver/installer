@@ -15,6 +15,7 @@ check_os() { :; }
 get_current_jdmc_data_dir() { echo "$PROJECT_DIR/jdmc"; }
 can_manage_existing_jdmc() { return 1; }
 gateway_bundled() { return 1; }
+is_enterprise_edition() { return 1; }
 check_jdmc_deployment() { :; }
 postgresql_upgrade_start_guard() { return "${GUARD_STATUS:-0}"; }
 gen_safe_config() { :; }

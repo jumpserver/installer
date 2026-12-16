@@ -31,7 +31,10 @@ function usage() {
   echo
   echo "Management Commands: "
   if gateway_bundled; then
-    echo "  gateway status|check|render|jumpwaf|nginx|console|ctl   Manage the EE web gateway"
+    echo "  gateway status|check|render|apply|console|ctl   Manage the EE web gateway"
+  fi
+  if is_enterprise_edition; then
+    echo "  video-worker export DIRECTORY   Prepare an offline worker for a separate node"
   fi
   echo "  config            $(gettext 'Configuration  Tools')"
   echo "  start [service|--skip-jdmc]   $(gettext 'Start     JumpServer')"
@@ -70,13 +73,7 @@ function start_compose_services() {
   if [[ ( -z "$service" || "$service" == razor ) && "$(get_config_or_env USE_XPACK)" == 1 && "$(get_config_or_env RAZOR_ENABLED)" != 0 ]]; then
     retire_merged_services stop razor || return 1
   fi
-  if ! ${compose_cmd} "$@"; then
-    case "$service" in
-      web) recover_first_gateway web ;;
-      '') recover_first_gateway stack ;;
-    esac
-    return 1
-  fi
+  ${compose_cmd} "$@"
 }
 
 # The executor must be ready before any services that use it are started.
@@ -122,7 +119,6 @@ function start_applications() {
     prepare_services_for_start "$service" || return 1
     start_compose_services "$service" "$compose_cmd" "${flags[@]}" "$service" || return 1
   else
-    stop_disabled_video_worker || return 1
     prepare_services_for_start || return 1
     up_application_stack "$compose_cmd" "$operation" "${flags[@]}" || return 1
   fi
@@ -143,11 +139,15 @@ function manage_core_processes() {
 }
 
 function start_or_restart_jumpserver() {
-  local gateway gateway_prepared=0
+  local gateway_prepared=0
+  case "$target" in
+    ''|ignore_db|koko) check_video_worker_destination || return 1 ;;
+    video-worker) log_error "Video Worker runs on a separate node. Use ./jmsctl.sh video-worker export DIRECTORY."; return 1 ;;
+  esac
   if [[ ( -z "$target" || "$target" == ignore_db || "$target" == web ) ]] && gateway_enabled; then
     gateway_lock || return 1
-    gateway=$(get_web_gateway) || return 1
-    if [[ "$gateway" == jumpwaf ]]; then check_web_gateway "$gateway" restart || return 1; fi
+    get_web_gateway >/dev/null || return 1
+    check_web_gateway || return 1
     # Prepare files before stop/rm, even on a full stack restart.
     if [[ "$action" == restart ]]; then
       prepare_web_gateway || return 1
@@ -264,40 +264,6 @@ function check_update() {
   fi
 }
 
-function video-worker() {
-  local EXE
-  EXE=$(get_video_worker_cmd_line)
-  if [[ ! "${EXE}" ]]; then
-    log_error "video-worker is only available in the enterprise edition"
-    return 1
-  fi
-  if [[ "${target}" == start || "${target}" == restart ]]; then
-    postgresql_upgrade_start_guard || return 1
-  fi
-  case "${target}" in
-    start)
-      if ! video_worker_can_start; then
-        log_error "video-worker is disabled by VIDEO_WORKER_ENABLED=0"
-        return 1
-      fi
-      prepare_services_for_start video-worker && ${EXE} up -d
-      ;;
-    stop) ${EXE} down -v ;;
-    restart)
-      if ! video_worker_can_start; then
-        log_error "video-worker is disabled by VIDEO_WORKER_ENABLED=0"
-        return 1
-      fi
-      ${EXE} down -v && prepare_services_for_start video-worker && ${EXE} up -d
-      ;;
-    status) ${EXE} ps ;;
-    *)
-      log_error "Usage: ./jmsctl.sh video-worker {start|stop|restart|status}"
-      return 2
-      ;;
-  esac
-}
-
 function check_os() {
   if [[ -n "$UNCHECK_DEPENDENCIES" ]]; then
     return 0
@@ -406,7 +372,7 @@ function main() {
         retire_merged_services stop celery || return 1
         [[ -f "$CONFIG_FILE" ]] || return 0
         ;;
-      chen|kael|lion|magnus|nec) retire_merged_services stop "$target"; return ;;
+      chen|kael|lion|magnus|nec|video-worker) retire_merged_services stop "$target"; return ;;
       core|koko|razor) retire_merged_services stop "$target" || return 1 ;;
       ''|ignore_db) retire_merged_services stop || return 1 ;;
     esac
@@ -445,7 +411,7 @@ function main() {
     gateway) manage_web_gateway "${@:2}" ;;
     start|restart) start_or_restart_jumpserver ;;
     stop|down|close|pull|status|tail|raw|cmd|reconfig) run_compose_command "$@" ;;
-    video-worker) video-worker ;;
+    video-worker) export_video_worker "${@:2}" ;;
 
     backup|backup_db|backup_no_audit|backup_audit|restore_db)
       postgresql_upgrade_start_guard || return 1

@@ -39,10 +39,10 @@ for overlay in web.jumpwaf.yml web.jumpwaf.https.yml web.http.yml core.jumpwaf.y
 done
 [[ "$cmd" != *'compose/web.yml'* && "$cmd" != *'compose/web.https.yml'* ]] || fail 'two Web definitions'
 images=$(OFFLINE_IMAGE_SERVICES='web,jumpwaf,web' get_images)
-for service in web jumpwaf; do
-  assert_eq 1 "$(tr ' ' '\n' <<<"$images" |grep -Fxc "offline/jms/$service:$VERSION")"
-done
-[[ "$(WEB_GATEWAY=nginx get_images)" != *jumpwaf* ]] || fail 'explicit NGINX must be recoverable without the gateway image'
+assert_eq 1 "$(tr ' ' '\n' <<<"$images" | grep -Fxc "offline/jms/jumpwaf:$VERSION")"
+[[ "$images" != *'/web:'* ]] || fail 'EE must not pull a second gateway'
+[[ "$(WEB_GATEWAY=nginx get_images)" == *jumpwaf* ]] || fail 'stale NGINX setting changed EE images'
+[[ "$(WEB_GATEWAY=nginx get_docker_compose_cmd_line)" == *web.jumpwaf.yml* ]] || fail 'stale NGINX selection'
 [[ "$(WEB_ENABLED=0 get_docker_compose_cmd_line)" != *jumpwaf* ]] || fail 'disabled Web must not grant Core a socket'
 [[ "$(JUMPWAF_BUNDLED=0 get_docker_compose_cmd_line)" != *jumpwaf* ]] || fail 'old package must not request overlay'
 if (WEB_GATEWAY=invalid get_docker_compose_cmd_line) 2>/dev/null; then fail 'invalid explicit gateway'; fi
@@ -69,7 +69,7 @@ for name, svc in services.items():
         assert '/run/jumpwaf-sso' not in destinations
 PY
 fi
-printf 'PASS: EE package keeps the rollback image, ports and separate issuer socket\n'
+printf 'PASS: single-gateway EE package keeps ports and separate issuer socket\n'
 
 remove_config JUMPWAF_SSO_ORIGIN
 live_gateway() { echo nginx; }
@@ -77,58 +77,26 @@ docker() {
   [[ "$1" == inspect && "$4" == jms_web ]] || return 1
   echo /etc/nginx/cert
 }
-check_web_gateway() { [[ "$1" == nginx || "$1" == jumpwaf ]]; }
-plan_web_gateway upgrade
-assert_eq "$VERSION" "$pending_gateway"
+if USE_LB=0 plan_web_gateway upgrade >/dev/null 2>&1; then fail 'missing trust must block before shutdown'; fi
 assert_eq 0 "$(has_config WEB_GATEWAY)" 'preflight modified config'
-plan_web_gateway install
-assert_eq '' "$pending_gateway" 'fresh EE must never fall back silently'
-USE_LB=0 plan_web_gateway upgrade >/dev/null
-assert_eq nginx "$planned_gateway"
-assert_eq '' "$pending_gateway"
+check_web_gateway() { [[ -z "$(gateway_incompatibility)" ]]; }
 USE_LB=0 JUMPWAF_TRUSTED_PROXIES=192.0.2.5/32 plan_web_gateway upgrade
 assert_eq jumpwaf "$planned_gateway"
-assert_eq "$VERSION" "$pending_gateway"
-WEB_GATEWAY=jumpwaf plan_web_gateway upgrade
-assert_eq '' "$pending_gateway" 'manual selection must never fall back silently'
+set_config WEB_GATEWAY nginx
+set_config WEB_GATEWAY_MIGRATION_PENDING "$VERSION"
 plan_web_gateway upgrade
 persist_web_gateway
-assert_eq "$VERSION" "$(get_config WEB_GATEWAY_MIGRATION_PENDING)"
-check_gateway_health() { return 1; }
-apply_gateway() { echo "$1" >>"$JS_CONFIG_DIR/switches"; }
-if finish_web_gateway 2>/dev/null; then fail 'a recovered migration must report failure'; fi
-assert_eq nginx "$(get_config WEB_GATEWAY)"
-assert_eq 0 "$(has_config WEB_GATEWAY_MIGRATION_PENDING)"
-assert_eq nginx "$(cat "$JS_CONFIG_DIR/switches")"
-set_config WEB_GATEWAY jumpwaf
-set_config WEB_GATEWAY_MIGRATION_PENDING "$VERSION"
-check_gateway_health() { return 0; }
-finish_web_gateway
+assert_eq jumpwaf "$(get_config WEB_GATEWAY)"
 assert_eq 0 "$(has_config WEB_GATEWAY_MIGRATION_PENDING)"
 check_gateway_health() { return 1; }
-if finish_web_gateway; then fail 'failed established gateway must return nonzero'; fi
+apply_gateway() { echo "$*" >>"$JS_CONFIG_DIR/switches"; }
+if finish_web_gateway 2>/dev/null; then fail 'failed Web health was accepted'; fi
+if manage_web_gateway nginx 2>/dev/null; then fail 'legacy switch is still available'; fi
 assert_eq jumpwaf "$(get_config WEB_GATEWAY)"
-assert_eq nginx "$(cat "$JS_CONFIG_DIR/switches")" 'established WAF must never be downgraded automatically'
-printf 'PASS: auto migration, manual selection and one-time health rollback\n'
+[[ ! -e "$JS_CONFIG_DIR/switches" ]] || fail 'failed start changed gateway'
+printf 'PASS: EE refuses incompatible sites and never swaps a failed gateway for NGINX\n'
 
-# Multi-service Compose failures are not a reason to replace a running WAF.
-set_config WEB_GATEWAY_MIGRATION_PENDING "$VERSION"
-live_gateway() { echo jumpwaf; }
-docker() { echo 'running|'; }
-recover_first_gateway stack
-assert_eq jumpwaf "$(get_config WEB_GATEWAY)"
-docker() { echo 'created|unable to start Web'; }
-recover_first_gateway stack 2>/dev/null
-assert_eq nginx "$(get_config WEB_GATEWAY)"
-assert_eq 0 "$(has_config WEB_GATEWAY_MIGRATION_PENDING)"
-set_config WEB_GATEWAY jumpwaf
-recover_first_gateway web
-assert_eq jumpwaf "$(get_config WEB_GATEWAY)"
-printf 'PASS: failed Web creation is distinct from unrelated Compose errors\n'
-
-# Local application failures must never trigger an automatic NGINX downgrade.
 (
-  set_config WEB_GATEWAY_MIGRATION_PENDING "$VERSION"
   set_config CONTAINER_HEALTH_TIMEOUT 0
   : >"$JS_CONFIG_DIR/switches"
   check_gateway_health() { return 0; }

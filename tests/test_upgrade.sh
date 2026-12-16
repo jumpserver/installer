@@ -168,12 +168,12 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
 
 (
   calls="${test_dir}/bundled-container-calls"
-  declare -A legacy_ids=([celery]=old-celery [chen]=old-chen [kael]=old-kael [lion]=old-lion [magnus]=old-magnus [nec]=old-nec)
+  declare -A legacy_ids=([celery]=old-celery [chen]=old-chen [kael]=old-kael [lion]=old-lion [magnus]=old-magnus [nec]=old-nec [video-worker]=old-video-worker)
   fail_action=''
   docker() {
     case "$1" in
       ps)
-        for service in celery chen kael lion magnus nec; do
+        for service in celery chen kael lion magnus nec video-worker; do
           if [[ "$*" == "ps -aq --filter name=^/jms_${service}$ --filter label=com.docker.compose.project=jms --filter label=com.docker.compose.service=${service}" ]]; then
             echo "${legacy_ids[${service}]:-}"
             return 0
@@ -194,7 +194,7 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
   core_stop=$'update --restart=no old-celery\nstop old-celery'
   koko_stop=$'update --restart=no old-chen\nstop old-chen\nupdate --restart=no old-kael\nstop old-kael\nupdate --restart=no old-lion\nstop old-lion'
   razor_stop=$'update --restart=no old-magnus\nstop old-magnus\nupdate --restart=no old-nec\nstop old-nec'
-  expected="${core_stop}"$'\n'"${koko_stop}"$'\n'"${razor_stop}"
+  expected="${core_stop}"$'\n'"${koko_stop}"$'\n'"${razor_stop}"$'\nupdate --restart=no old-video-worker\nstop old-video-worker'
   : >"${calls}"
   retire_merged_services stop core
   assert_eq "${core_stop}" "$(cat "${calls}")" 'a Core cutover must stop only the old Celery container'
@@ -219,7 +219,7 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
   fail_action=''
   : >"${calls}"
   retire_merged_services remove
-  assert_eq $'rm old-kael\nrm old-lion\nrm old-magnus\nrm old-nec' "$(cat "${calls}")" 'retry must remove only the remaining containers without removing volumes'
+  assert_eq $'rm old-kael\nrm old-lion\nrm old-magnus\nrm old-nec\nrm old-video-worker' "$(cat "${calls}")" 'retry must remove only the remaining containers without removing volumes'
   : >"${calls}"
   retire_merged_services stop
   retire_merged_services remove

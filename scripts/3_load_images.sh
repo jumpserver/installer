@@ -44,7 +44,7 @@ function load_image_files() {
     fi
 
     alternate_id='' is_gateway=0
-    if gateway_bundled && [[ "$image" == */web:* || "$image" == */jumpwaf:* ]]; then
+    if gateway_bundled && [[ "$image" == */jumpwaf:* ]]; then
       is_gateway=1
       if [[ -f "${sha256_path%.sha256}.config.sha256" ]]; then
         alternate_id=$(cat "${sha256_path%.sha256}.config.sha256")
@@ -87,8 +87,8 @@ function load_image_files() {
 function main() {
   # An upgrade can target a different tag from the one in static.env.
   local -x VERSION=${1:-${VERSION}}
-  # Panda belongs to remote publishers, even if packaging flags are inherited.
-  local INCLUDE_PANDA_IMAGE=0 image_scope=${2:-all}
+  # Panda and Video Worker belong to remote nodes, even if packaging flags are inherited.
+  local INCLUDE_PANDA_IMAGE=0 INCLUDE_VIDEO_WORKER_IMAGE=0 image_scope=${2:-all}
   case "$image_scope" in
     all|business) ;;
     jdmc) is_jdmc_enabled || return 1 ;;
@@ -99,6 +99,9 @@ function main() {
     load_image_files || return 1
   else
     pull_images || return 1
+  fi
+  if [[ "$image_scope" != jdmc && "${DEFER_VIRTUALAPP_RESOURCES:-0}" != 1 ]]; then
+    prepare_video_worker_resource || return 1
   fi
   if [[ "$image_scope" != jdmc && "${DEFER_VIRTUALAPP_RESOURCES:-0}" != 1 ]] && ! prepare_virtualapp_resources; then
     log_warn 'Virtual app offline resources could not be prepared; installation will continue. Existing resources have been kept.'

@@ -87,6 +87,7 @@ function gen_safe_config() (
       filters+=(-e "/^[[:space:]]*$excluded=/d")
     done
     enterprise=$(get_config_or_env USE_XPACK) || return 1
+    if [[ "${VERSION:-}" == *-ce ]]; then enterprise=0; fi
     if [[ "$enterprise" != 1 ]]; then
       # Never route recordings to a local EE worker after switching to CE.
       filters+=(-e '/^[[:space:]]*ENABLE_VIDEO_WORKER=/d')
@@ -211,9 +212,8 @@ JMSCTL
 function generate_initial_web_certificate() {
   local cert=$1 key=$2
   local -a args=(req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 -keyout "$key" -out "$cert" -subj /CN=localhost)
-  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]] && gateway_bundled && [[ "$(get_config_or_env WEB_GATEWAY auto)" != nginx ]]; then
+  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]] && gateway_bundled; then
     # Use a static extension section, including on hosts without openssl req -addext.
-    # This pair is shared with the same-version NGINX recovery service.
     openssl "${args[@]}" -config /dev/stdin -extensions server <<'OPENSSL'
 [req]
 distinguished_name = dn

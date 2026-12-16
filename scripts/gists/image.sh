@@ -142,16 +142,15 @@ function get_image_mappings() {
     esac
     case "${service}" in
       web|jumpwaf)
-        # The original image is always present for a same-version rollback.
-        # A stale package list or configuration can never add private images to CE.
         [[ "$web_included" == 0 ]] || continue
         web_included=1
-        emit_app_image_mapping web "$namespace"
-        if gateway_bundled && [[ "$(get_config_or_env WEB_GATEWAY auto)" != nginx || -n "${OFFLINE_IMAGE_SERVICES:-}" ]]; then
+        if gateway_bundled; then
           emit_app_image_mapping jumpwaf "$namespace"
+        else
+          emit_app_image_mapping web "$namespace"
         fi
         ;;
-      "" | jdmc | panda)
+      "" | jdmc | panda | video | video-worker)
         ;;
       core|celery)
         [[ "$core_image_added" == false ]] || continue
@@ -170,10 +169,14 @@ function get_image_mappings() {
     esac
   done
 
-  if [[ "${use_xpack}" == "1" ]]; then
-    # Panda is distributed to Linux publishers; it is not a local Compose service.
+  if [[ "${use_xpack}" == "1" && "${VERSION:-}" != *-ce ]]; then
+    # Distribution archives for remote hosts. Never add them to the runtime
+    # list through OFFLINE_IMAGE_SERVICES or a stale local service toggle.
     if [[ "${INCLUDE_PANDA_IMAGE:-0}" == "1" ]]; then
       emit_image_mapping "jumpserver/panda:${VERSION}" "${namespace}/panda:${VERSION}"
+    fi
+    if [[ "${INCLUDE_VIDEO_WORKER_IMAGE:-0}" == 1 && "${VERSION:-}" == *-ee ]]; then
+      emit_image_mapping "jumpserver/video-worker:${VERSION}" "${namespace}/video-worker:${VERSION}"
     fi
   fi
   if should_include_openbao_image; then
@@ -231,6 +234,7 @@ function get_images() {
 function get_offline_image_manifest() {
   local source_image target_image exact_source resolved_source
   local INCLUDE_PANDA_IMAGE=${INCLUDE_PANDA_IMAGE:-1}
+  local INCLUDE_VIDEO_WORKER_IMAGE=${INCLUDE_VIDEO_WORKER_IMAGE:-1}
 
   while IFS=$'\t' read -r source_image target_image exact_source; do
     [[ -n "${source_image}" && -n "${target_image}" ]] || continue
@@ -395,6 +399,7 @@ function pull_image() {
 function pull_images() {
   local source_image target_image pid
   local INCLUDE_PANDA_IMAGE=${INCLUDE_PANDA_IMAGE:-0}
+  local INCLUDE_VIDEO_WORKER_IMAGE=${INCLUDE_VIDEO_WORKER_IMAGE:-0}
   local pull_failed=0
   local -a pids=()
 

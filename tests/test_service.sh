@@ -39,22 +39,10 @@ get_config_or_env() {
   esac
 }
 BUILD_ARCH=$(uname -m)
-video_cmd=$(get_video_worker_cmd_line)
-assert_contains "${video_cmd}" 'compose/video-worker.yml' 'video-worker command must use its compose file'
-video_worker_can_start || fail 'enabled EE worker must be startable'
-
-TEST_VIDEO_WORKER_ENABLED=0
-if video_worker_can_start; then
-  fail 'VIDEO_WORKER_ENABLED=0 must block direct worker start'
-fi
-TEST_VIDEO_WORKER_ENABLED=''
-TEST_USE_XPACK=0
-if video_worker_can_start; then
-  fail 'CE worker must not be startable'
-fi
-TEST_USE_XPACK=1
-
-printf 'PASS: video-worker uses one name for its service and compose file\n'
+for TEST_VIDEO_WORKER_ENABLED in 1 0 ''; do
+  [[ "$(get_enabled_services)" != *video-worker* ]] || fail 'Worker cannot be a local Compose service'
+done
+printf 'PASS: old service flags cannot restore a local Video Worker\n'
 
 get_config() {
   case "$1" in
@@ -86,20 +74,6 @@ docker() {
   docker_calls+=("$*")
   return 0
 }
-TEST_VIDEO_WORKER_ENABLED=0
-stop_disabled_video_worker
-assert_eq 'container rm -f old-video-worker-id' "${docker_calls[0]}" 'disabled worker must remove the stale Compose container'
-TEST_VIDEO_WORKER_ENABLED=''
-docker_calls=()
-stop_disabled_video_worker
-assert_eq '0' "${#docker_calls[@]}" 'enabled worker must not be removed'
-TEST_USE_XPACK=0
-stop_disabled_video_worker
-assert_eq 'container rm -f old-video-worker-id' "${docker_calls[0]}" 'CE mode must remove a stale worker container'
-TEST_USE_XPACK=1
-docker_calls=()
-printf 'PASS: disabling video-worker removes only the stale container\n'
-
 remove_stopped_openbao_init_container
 assert_eq 'container rm jms_openbao_init' "${docker_calls[0]}" 'completed OpenBao init container must be removed'
 printf 'PASS: completed OpenBao initializer is removed after startup\n'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only a v5 EE package with the companion image can change the default Web stack.
+# Each package has exactly one Web implementation.
 # Tag suffix, edition and manifest are independent inputs (including during upgrades).
 function gateway_bundled() {
   [[ "${JUMPWAF_BUNDLED:-0}" == 1 && "${VERSION:-}" == *-ee ]] && is_enterprise_edition
@@ -11,16 +11,15 @@ function get_web_gateway() {
     return
   fi
   case "$(get_config_or_env WEB_GATEWAY auto)" in
-    auto|jumpwaf) echo jumpwaf ;;
-    nginx) echo nginx ;;
-    *) log_error 'WEB_GATEWAY must be auto, nginx or jumpwaf'; return 1 ;;
+    # A previous release may have persisted nginx. Migrate it only after
+    # checking the old mounts, proxy trust, certificates and credentials.
+    auto|jumpwaf|nginx) echo jumpwaf ;;
+    *) log_error 'Invalid WEB_GATEWAY in the existing configuration'; return 1 ;;
   esac
 }
 
 function gateway_image() {
-  local service=web
-  if [[ "$1" == jumpwaf ]]; then service=jumpwaf; fi
-  printf '%s/%s:%s\n' "$(get_image_namespace)" "$service" "$VERSION"
+  printf '%s/jumpwaf:%s\n' "$(get_image_namespace)" "$VERSION"
 }
 
 function gateway_enabled() {
@@ -40,7 +39,9 @@ function live_gateway() {
   local metadata project service vendor
   metadata=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "org.jumpserver.gateway"}}' jms_web 2>/dev/null) || {
     # A manual switch must not replace an unrelated installation.
-    if [[ -n "$(docker ps -aq --filter name='^/jms_web$')" ]]; then return 1; fi
+    local existing
+    existing=$(docker ps -aq --filter name='^/jms_web$') || return 1
+    [[ -z "$existing" ]] || return 1
     echo absent
     return
   }
@@ -65,14 +66,6 @@ function gateway_incompatibility() {
   return 0
 }
 
-function gateway_needs_public_tree() {
-  local data
-  gateway_enabled || return 1
-  data="$(get_config_or_env VOLUME_DIR)/core/data"
-  [[ -d "$data" && -n "$(find "$data" -maxdepth 0 ! -perm -0001 -print -quit)" ]] &&
-    command -v python3 >/dev/null && python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))'
-}
-
 function gateway_prepare_files() {
   local mode=$1 image=$2 jdmc callback
   jdmc=$(get_config_or_env JUMPWAF_JDMC_CERT)
@@ -91,19 +84,9 @@ function gateway_prepare_files() {
 function check_web_gateway() {
   local image version issue
   gateway_enabled || return 0
-  # A healthy, established gateway must be restartable after the operator
-  # prunes unused images. Require a rollback image for transitions only.
-  if [[ "${2:-transition}" != restart || "$(get_config WEB_GATEWAY_MIGRATION_PENDING)" == "$VERSION" ]]; then
-    image=$(gateway_image nginx)
-    docker image inspect "$image" >/dev/null || {
-      log_error "The same-version NGINX image is required for recovery: $image"
-      return 1
-    }
-  fi
-  [[ "$1" == jumpwaf ]] || return 0
   issue=$(gateway_incompatibility) || return 1
   if [[ -n "$issue" ]]; then log_error "$issue"; return 1; fi
-  image=$(gateway_image jumpwaf)
+  image=$(gateway_image)
   version=$(docker image inspect -f '{{index .Config.Labels "org.jumpserver.gateway"}}:{{index .Config.Labels "org.jumpserver.gateway.version"}}' "$image") || return 1
   if [[ "$version" != "jumpwaf:$VERSION" ]]; then
     log_error "Invalid gateway image build or edition: $image"
@@ -120,18 +103,16 @@ function check_web_gateway() {
   }
 }
 
-# Called before JDMC deployment, database changes or service shutdown. Only a
-# first automatic migration from stock NGINX can schedule a one-time rollback.
+# Resolve the release gateway before JDMC deployment, shutdown or DB writes.
 function plan_web_gateway() {
-  local current configured issue mounts path volume
+  local current mounts path volume
   planned_gateway=''
-  pending_gateway=''
   gateway_enabled || return 0
   current=$(live_gateway) || return 1
-  configured=$(get_config_or_env WEB_GATEWAY auto)
+  if [[ "${1:-}" == upgrade ]]; then gateway_before_upgrade=$current; fi
   volume=$(get_config_or_env VOLUME_DIR)
   planned_gateway=$(get_web_gateway) || return 1
-  if [[ "$planned_gateway" == jumpwaf && "$current" == nginx ]]; then
+  if [[ "$current" == nginx ]]; then
     mounts=$(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' jms_web) || return 1
     while IFS= read -r path; do
       case "$path" in
@@ -143,24 +124,23 @@ function plan_web_gateway() {
       esac
     done <<<"$mounts"
   fi
-  if [[ "$configured" == auto && "$current" != jumpwaf && ! -e "$volume/jumpwaf/config/gateway.toml" &&
-        -z "$(get_config_or_env JUMPWAF_SSO_ORIGIN)" ]]; then
+  # JDMC must inspect the previous container before its stop command
+  # removes it. The full image and binding check runs inside upgrade.
+  if [[ "${1:-}" == preflight ]]; then
+    local issue
     issue=$(gateway_incompatibility) || return 1
-    if [[ -n "$issue" ]]; then
-      log_warn "Keeping WEB_GATEWAY=nginx. $issue. Review before running ./jmsctl.sh gateway jumpwaf."
-      planned_gateway=nginx
-    elif [[ "$1" == upgrade && "$current" == nginx ]]; then
-      pending_gateway="$VERSION"
-    fi
+    if [[ -n "$issue" ]]; then log_error "$issue"; return 1; fi
+    return 0
   fi
-  check_web_gateway "$planned_gateway"
+  if [[ "$(get_config_or_env WEB_GATEWAY auto)" == nginx ]]; then
+    log_warn "This EE release uses JumpWAF. The old WEB_GATEWAY=nginx setting will be migrated."
+  fi
+  check_web_gateway
 }
 
 function persist_web_gateway() {
   [[ -n "${planned_gateway:-}" ]] || return 0
-  if [[ -n "${pending_gateway:-}" ]]; then
-    set_config WEB_GATEWAY_MIGRATION_PENDING "$pending_gateway" || return 1
-  elif [[ "$(has_config WEB_GATEWAY_MIGRATION_PENDING)" == 1 ]]; then
+  if [[ "$(has_config WEB_GATEWAY_MIGRATION_PENDING)" == 1 ]]; then
     remove_config WEB_GATEWAY_MIGRATION_PENDING || return 1
   fi
   set_config WEB_GATEWAY "$planned_gateway" || return 1
@@ -175,14 +155,7 @@ function prepare_web_gateway() {
     kind=$(docker image inspect -f '{{if .Config.Labels}}{{index .Config.Labels "org.jumpserver.gateway"}}{{end}}' "$image" 2>/dev/null || true)
     [[ "$kind" == jumpwaf ]] || return 0
   else
-    kind=$(get_web_gateway) || return 1
-    if [[ "$kind" == nginx ]]; then
-      if gateway_needs_public_tree; then
-        python3 "$SCRIPT_DIR/jumpwaf-prepare.py" --nginx-public "$(get_config_or_env VOLUME_DIR)" || return 1
-      fi
-      return 0
-    fi
-    image=$(gateway_image jumpwaf)
+    image=$(gateway_image)
   fi
   gateway_prepare_files --prepare "$image"
 }
@@ -197,18 +170,16 @@ function check_gateway_health() {
 }
 
 function apply_gateway() {
-  local WEB_GATEWAY=$1 cmd has_socket=0 need_socket=0 desired_origin= current_origin=
+  local cmd has_socket=0 need_socket=0 desired_origin= current_origin=
   cmd=$(get_docker_compose_cmd_line) || return 1
   prepare_web_gateway "" || return 1
   # Keep the other components and the host port mappings in place.
   ${cmd} up -d --pull never --no-deps web || return 1
-  check_gateway_health "$WEB_GATEWAY" || return 1
+  check_gateway_health jumpwaf || return 1
   # Reconcile the isolated ticket issuer mount only if Core has or needs it.
   [[ "$(get_config_or_env CORE_ENABLED 1)" != 0 ]] || return 0
-  if [[ "$WEB_GATEWAY" == jumpwaf ]]; then
-    desired_origin=$(get_config_or_env JUMPWAF_SSO_ORIGIN)
-    if [[ -n "$desired_origin" ]]; then need_socket=1; fi
-  fi
+  desired_origin=$(get_config_or_env JUMPWAF_SSO_ORIGIN)
+  if [[ -n "$desired_origin" ]]; then need_socket=1; fi
   if [[ "$(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' jms_core 2>/dev/null)" == *"/run/jumpwaf-sso"* ]]; then
     has_socket=1
     current_origin=$(docker exec jms_core printenv JMS_JUMPWAF_SSO_ORIGIN 2>/dev/null || true)
@@ -216,14 +187,6 @@ function apply_gateway() {
   if [[ "$has_socket" != "$need_socket" || "$current_origin" != "$desired_origin" ]]; then
     ${cmd} up -d --pull never --no-deps --wait --wait-timeout 180 core || return 1
   fi
-}
-
-function commit_gateway_choice() {
-  set_config WEB_GATEWAY "$1" || return 1
-  if [[ "$(has_config WEB_GATEWAY_MIGRATION_PENDING)" == 1 ]]; then
-    remove_config WEB_GATEWAY_MIGRATION_PENDING || return 1
-  fi
-  gen_safe_config >/dev/null
 }
 
 # Web readiness only covers the gateway itself. A cold Core, KoKo or Razor
@@ -263,48 +226,11 @@ function wait_gateway_upstreams() {
 }
 
 function finish_web_gateway() {
-  local chosen pending=0
   gateway_enabled || return 0
-  chosen=$(get_web_gateway) || return 1
-  [[ "$chosen" == jumpwaf ]] || return 0
-  if check_gateway_health "$chosen"; then
-    if [[ "$(get_config WEB_GATEWAY_MIGRATION_PENDING)" == "$VERSION" ]]; then
-      # Only a gateway failure can trigger automatic recovery. Never leave
-      # a rollback armed while operators diagnose an unrelated application.
-      commit_gateway_choice "$chosen" || return 1
-      pending=1
-    fi
-    if [[ "${1:-}" == stack ]]; then
-      wait_gateway_upstreams || return 1
-      check_gateway_health "$chosen" || return 1
-    fi
-    if [[ "$pending" == 1 ]]; then log_success "JumpWAF Web migration verified"; fi
-    return 0
-  fi
-  recover_first_gateway
-  return 1
-}
-
-function recover_first_gateway() {
-  local failed_service=${1:-} old
-  gateway_enabled && [[ "$(get_config WEB_GATEWAY_MIGRATION_PENDING)" == "$VERSION" &&
-    "$(get_web_gateway)" == jumpwaf ]] || return 0
-  old=$(live_gateway) || return 1
-  if [[ "$failed_service" == stack ]]; then
-    # A non-zero result from a multi-service up can be unrelated to Web.
-    # Never downgrade a running WAF or infer a Web failure from an absent
-    # container. Recover only when Docker reported a Web start failure.
-    [[ "$old" == jumpwaf ]] || return 0
-    case "$(docker inspect -f '{{.State.Status}}|{{.State.Error}}' jms_web)" in
-      exited\|*|dead\|*|created\|?*) ;;
-      *) return 0 ;;
-    esac
-  fi
-  log_warn "First JumpWAF start failed. Restoring this release's NGINX service."
-  if apply_gateway nginx && commit_gateway_choice nginx; then
-    log_error "Recovered Web on NGINX. Review the failed migration before switching again."
-  else
-    log_error "Gateway recovery did not complete. Inspect jms_web and retry ./jmsctl.sh gateway nginx."
+  check_gateway_health jumpwaf || return 1
+  if [[ "${1:-}" == stack ]]; then
+    wait_gateway_upstreams || return 1
+    check_gateway_health jumpwaf || return 1
   fi
 }
 
@@ -314,7 +240,7 @@ function manage_web_gateway() {
   chosen=$(get_web_gateway) || return 1
   old=$(live_gateway) || return 1
   base="$(get_config_or_env VOLUME_DIR)/jumpwaf"
-  image=$(gateway_image jumpwaf)
+  image=$(gateway_image)
   case "$command" in
     status)
       printf 'Configured: %s\nContainer: %s\n' "$chosen" "$old"
@@ -322,21 +248,14 @@ function manage_web_gateway() {
         docker inspect -f 'Image: {{.Config.Image}} ({{.State.Status}}{{if .State.Health}}, {{.State.Health.Status}}{{end}})' jms_web
       fi
       ;;
-    check) check_web_gateway jumpwaf && log_success 'JumpWAF preflight passed' ;;
+    check) check_web_gateway && log_success 'JumpWAF preflight passed' ;;
     render) gateway_prepare_files --render "$image" ;;
-    nginx|jumpwaf)
+    jumpwaf|apply)
+      local planned_gateway
       gateway_lock || return 1
-      old=$(live_gateway) || return 1
-      check_web_gateway "$command" || return 1
-      if apply_gateway "$command" && commit_gateway_choice "$command"; then
-        log_success "Web gateway: $command"
-        return 0
-      fi
-      log_error "Web gateway switch failed"
-      if [[ "$old" != absent && "$old" != "$command" ]]; then
-        apply_gateway "$old" && commit_gateway_choice "$old" || log_error "Failed to restore $old. Check jms_web before retrying."
-      fi
-      return 1
+      plan_web_gateway || return 1
+      apply_gateway || return 1
+      persist_web_gateway && gen_safe_config >/dev/null
       ;;
     console|ctl)
       [[ "$old" == jumpwaf ]] || { log_error 'JumpWAF is not running'; return 1; }
@@ -353,6 +272,6 @@ function manage_web_gateway() {
         -v "$base/config:/etc/jumpwaf/config:ro" -v "$base/run:/run/jumpwaf:ro" \
         -e "JUMPWAF_CONSOLE_PORT=$(get_config_or_env JUMPWAF_CONSOLE_PORT 39090)" "$image" console
       ;;
-    *) log_error 'Usage: ./jmsctl.sh gateway status|check|render|jumpwaf|nginx|console|ctl'; return 2 ;;
+    *) log_error 'Usage: ./jmsctl.sh gateway status|check|render|apply|console|ctl'; return 2 ;;
   esac
 }

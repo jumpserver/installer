@@ -1,7 +1,7 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postgresql-upgrade-standalone.sh"
 
 common_services=(core ansible-executor koko web)
-xpack_services=(razor xrdp video-worker)
+xpack_services=(razor xrdp)
 
 
 function get_enabled_services() {
@@ -277,9 +277,6 @@ function get_docker_compose_cmd_line() {
       cmd+=" -f compose/web.jumpwaf.yml"
     else
       cmd+=" -f compose/${service}.yml"
-      if [[ "$service" == web ]] && gateway_needs_public_tree; then
-        cmd+=" -f compose/web.nginx.public.yml"
-      fi
     fi
   done
   if [[ "$gateway" == jumpwaf && " ${services} " == *" core "* && -n "$(get_config_or_env JUMPWAF_SSO_ORIGIN)" ]]; then
@@ -320,27 +317,6 @@ function get_docker_compose_cmd_line() {
   echo "${cmd}"
 }
 
-function get_video_worker_cmd_line() {
-  use_xpack=$(get_config_or_env USE_XPACK)
-  if [[ "${use_xpack}" != "1" ]]; then
-    return
-  fi
-  use_ipv6=$(get_config USE_IPV6)
-  cmd="docker compose"
-  if [[ "${use_ipv6}" != "1" ]]; then
-    cmd+=" -f compose/network.yml"
-  else
-    cmd+=" -f compose/network-v6.yml"
-  fi
-  cmd+=" -f compose/video-worker.yml"
-  echo "${cmd}"
-}
-
-function video_worker_can_start() {
-  [[ "$(get_config_or_env USE_XPACK)" == "1" && \
-     "$(get_config_or_env VIDEO_WORKER_ENABLED)" != "0" ]]
-}
-
 function retire_merged_services() {
   local action=$1 target=${2:-} service container_id
   local -a services
@@ -348,8 +324,8 @@ function retire_merged_services() {
     core) services=(celery) ;;
     koko) services=(chen kael lion) ;;
     razor) services=(magnus nec) ;;
-    '') services=(celery chen kael lion magnus nec) ;;
-    celery|chen|kael|lion|magnus|nec) services=("${target}") ;;
+    '') services=(celery chen kael lion magnus nec video-worker) ;;
+    celery|chen|kael|lion|magnus|nec|video-worker) services=("${target}") ;;
     *) return 1 ;;
   esac
   for service in "${services[@]}"; do
@@ -371,21 +347,6 @@ function retire_merged_services() {
       *) return 1 ;;
     esac
   done
-}
-
-function stop_disabled_video_worker() {
-  local container_id
-  video_worker_can_start && return 0
-
-  # Compose does not remove services omitted from a later `up -d`. Remove only
-  # this installer's old video-worker container; keep its bind-mounted data.
-  container_id=$(docker ps -a -q \
-    --filter 'name=^/jms_video-worker$' \
-    --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-jms}" \
-    --filter 'label=com.docker.compose.service=video-worker') || return 1
-  if [[ -n "${container_id}" ]]; then
-    docker container rm -f "${container_id}" >/dev/null || return 1
-  fi
 }
 
 function prepare_services_for_start() {
@@ -429,7 +390,6 @@ function prepare_services_for_start() {
           prepare_chen_volume "${image}" "${owner}" || return 1
         fi
         ;;
-      video-worker) prepare_video_worker_volume "${image}" "${owner}" || return 1 ;;
       ansible-executor|ansible_executor) prepare_ansible_executor "${image}" || return 1 ;;
     esac
   done
@@ -469,46 +429,6 @@ function prepare_chen_volume() {
   chown -h "${owner}" "${data_dir}" || return 1
   chown -hR "${owner}" "${data_dir}/keys" "${data_dir}/logs" "${data_dir}/go" || return 1
 }
-
-function prepare_video_worker_volume() {
-  local volume_dir data_dir image user_spec owner
-  if ! video_worker_can_start; then
-    return 0
-  fi
-
-  volume_dir=$(get_config VOLUME_DIR)
-  data_dir="${volume_dir}/video-worker/data"
-  mkdir -p "${data_dir}" || return 1
-
-  image=${1:-"$(get_image_namespace)/video-worker:${VERSION}"}
-  user_spec=${2:-}
-  if [[ -z "${user_spec}" ]]; then
-    user_spec=$(docker image inspect -f '{{.Config.User}}' "${image}") || {
-      log_error "Unable to inspect video-worker image user: ${image}"
-      return 1
-    }
-  fi
-  if [[ "${user_spec}" =~ ^[0-9]+:[0-9]+$ ]]; then
-    owner=${user_spec}
-  else
-    owner=$(docker run --rm --network none --user "${user_spec:-0}" --entrypoint /bin/sh "${image}" -c \
-      'printf "%s:%s\n" "$(id -u)" "$(id -g)"') || {
-      log_error "Unable to resolve video-worker image user: ${image}"
-      return 1
-    }
-  fi
-  if [[ ! "${owner}" =~ ^[0-9]+:[0-9]+$ ]]; then
-    log_error "Invalid video-worker image user: ${owner}"
-    return 1
-  fi
-
-  # Docker creates a missing bind-mount source as root. Match the directory to
-  # the actual image user so image UID/GID changes do not break persistence.
-  if [[ "$(stat -c '%u:%g' "${data_dir}")" != "${owner}" ]]; then
-    chown -R "${owner}" "${data_dir}" || return 1
-  fi
-}
-
 
 function remove_stopped_openbao_init_container() {
   # openbao-init is a one-shot dependency. Remove its completed container so it

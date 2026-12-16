@@ -5,6 +5,7 @@ export SHELLOPTS
 BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 
 . "${BASE_DIR}/utils.sh"
+. "${BASE_DIR}/gists/release-cutover.sh"
 . "${BASE_DIR}/2_install_docker.sh"
 
 target=$1
@@ -383,8 +384,13 @@ function migrate_config() {
   prepare_jmsctl || log_warn "Could not update /usr/bin/jmsctl. Use ${PROJECT_DIR}/jmsctl.sh instead."
   migrate_compat_config "KOKO_SSH_PORT" "SSH_PORT" "2222"
   migrate_compat_config "RAZOR_RDP_PORT" "RDP_PORT" "3389"
-  migrate_compat_config "VIDEO_WORKER_ENABLED" "VIDEO_ENABLED" ""
-  migrate_compat_config "VIDEO_WORKER_ENABLED" "VIDEO_ENABLE" ""
+  # These switches only controlled the old local worker. Preserve KoKo's
+  # independent ENABLE_VIDEO_WORKER and VIDEO_WORKER_HOST settings.
+  if [[ "$(has_config VIDEO_WORKER_ENABLED)$(has_config VIDEO_ENABLED)$(has_config VIDEO_ENABLE)" != 000 ]]; then
+    set_config VIDEO_WORKER_ENABLED 0 || return 1
+    remove_config VIDEO_ENABLED || return 1
+    remove_config VIDEO_ENABLE || return 1
+  fi
   for component in CORE AI KOKO WEB MAGNUS RAZOR XRDP NEC; do
     migrate_compat_config "${component}_ENABLED" "${component}_ENABLE" ""
   done
@@ -394,7 +400,7 @@ function update_config_if_need() {
   migrate_config_v1_5_to_v2_0
   migrate_config_v2_0_to_v3_0
   migrate_coco_to_koko
-  migrate_config
+  migrate_config || exit 1
   upgrade_config || exit 1
   set_openbao || exit 1
   migrate_data_folder || exit 1
@@ -457,6 +463,10 @@ function cleanup_failed_upgrade() {
       safe_to_restore=0
       log_error "Pre-upgrade configuration backup is missing; manual recovery is required"
     fi
+    if [[ "$safe_to_restore" == 1 && "$RELEASE_RESTORE_ARMED" == 1 ]] && ! restore_previous_release; then
+      safe_to_restore=0
+      log_error "Could not restore the previous release automatically. Inspect $RELEASE_PREVIOUS_DIR before retrying."
+    fi
     if [[ "${safe_to_restore}" == "1" ]]; then
       write_upgrade_recovery_state safe_to_restore || log_error "Failed to persist upgrade recovery state"
     else
@@ -515,7 +525,7 @@ function db_migrations() {
      echo "Role is standby, skip database migrations"
      return 
   fi
-  if docker ps | grep -E "core|koko"&>/dev/null; then
+  if [[ "$RELEASE_RESTORE_ARMED" != 1 ]] && docker ps | grep -E "core|koko"&>/dev/null; then
     confirm="y"
     read_from_input confirm "$(gettext 'Detected that the JumpServer container is running. Do you want to close the container and continue to upgrade')?" "y/n" "${confirm}"
     if [[ "${confirm}" == "y" ]]; then
@@ -666,7 +676,7 @@ function prepare_upgrade_components() {
 
 function main() {
   local installer_version_before_upgrade previous_version target_version jdmc_warning=
-  local planned_gateway= pending_gateway=
+  local planned_gateway= gateway_before_upgrade=
   if can_manage_existing_jdmc; then check_jdmc_ha_transition || exit 1; fi
   check_jdmc_deployment "${target:-}" || exit 1
   trap cleanup_failed_upgrade EXIT
@@ -701,6 +711,7 @@ function main() {
   echo
   check_compose_install || exit 1
 
+  check_video_worker_destination || exit 1
   if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]]; then gateway_lock || exit 1; fi
   echo_yellow "\n2. $(gettext 'Backup Configuration File')"
   if ! backup_config; then
@@ -717,14 +728,20 @@ function main() {
 
   if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]]; then
     plan_web_gateway upgrade || exit 1
+    # Copy and verify the large remote image while the previous release
+    # is still running. Do not replace its published manifest yet.
+    prepare_video_worker_resource cache || exit 1
   fi
   echo_yellow "\n4. $(gettext 'Backup database')"
   UPGRADE_CONFIG_CHANGED=1
-  # Preserve the deployment order for CE, legacy EE and NGINX sites.
+  # Preserve the deployment order for CE and legacy EE.
   if [[ "$planned_gateway" != jumpwaf ]]; then prepare_upgrade_components; fi
   migrate_internal_mysql_root_password || exit 1
   backup_db || exit 1
-  if [[ "$planned_gateway" == jumpwaf ]]; then prepare_upgrade_components; fi
+  if [[ "$planned_gateway" == jumpwaf ]]; then
+    activate_release_gateway "$previous_version" || exit 1
+    prepare_upgrade_components
+  fi
 
   echo_yellow "\n5. $(gettext 'Update Configuration File')"
   update_config_if_need
@@ -785,6 +802,10 @@ function main() {
     exit 1
   }
   UPGRADE_COMMITTED=1
+  if [[ "${JUMPWAF_BUNDLED:-0}" == 1 ]] && ! prepare_video_worker_resource publish; then
+    log_error "Upgrade applied, but Video Worker resource publication failed. Retry the upgrade before distribution."
+    exit 1
+  fi
   trap - EXIT
   retire_merged_services remove || {
     log_error "Upgrade applied, but standalone container cleanup failed; retry the upgrade"
@@ -792,7 +813,11 @@ function main() {
   }
 
   echo_yellow "\n8. $(gettext 'Cleanup Image')"
-  clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
+  if [[ "$planned_gateway" == jumpwaf && "$previous_version" != "$to_version" ]]; then
+    log_warn "The previous release ($previous_version) remains installed until you verify the new application stack. No fallback gateway was installed."
+  else
+    clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
+  fi
 
   echo_yellow "\n9. $(gettext 'Upgrade successfully. You can now restart the program')"
   echo "cd ${PROJECT_DIR}"

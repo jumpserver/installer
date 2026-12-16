@@ -47,7 +47,7 @@ reserve_jdmc_writers() {
   exec {jdmc_writer_fd}>>"${COMPOSE_FAILURE_ROOT}/writers.lock" || return 1
   flock -sn "$jdmc_writer_fd"
 }
-stop_disabled_video_worker() { :; }
+check_video_worker_destination() { :; }
 get_enabled_services() { printf '%s\n' "${TEST_APPS:-}"; }
 get_db_compose_yml() {
   printf '%s\n' "${TEST_STORAGE:-}"
@@ -169,7 +169,7 @@ printf 'PASS: startup stops legacy services before Core, KoKo and Razor and prop
   assert_eq 'legacy stop' "$(cat "${test_dir}/events")"
   printf 'PASS: gateway upgrade stops apps before local storage and preserves storage on failure\n'
 
-  for setting in 'TEST_STORAGE=' 'TEST_APPS=web' 'TEST_VERSION=v5.3.0-ce' 'WEB_GATEWAY=nginx' 'JUMPWAF_BUNDLED=0' 'WEB_ENABLED=0'; do
+  for setting in 'TEST_STORAGE=' 'TEST_APPS=web' 'TEST_VERSION=v5.3.0-ce' 'JUMPWAF_BUNDLED=0' 'WEB_ENABLED=0'; do
     ( export "$setting"
       run_jmsctl stop --skip-jdmc
       assert_eq $'legacy stop\ncompose down -v' "$(cat "${test_dir}/events")" "$setting"

@@ -143,7 +143,7 @@ Run `sudo ./jmsctl.sh <command>` from the installer directory. To manage only JD
 | `restore_db [file]` | Restore the database from a backup file |
 | `tail [service]` | Follow logs for all services or one service |
 | `raw <compose args...>` | Run the generated `docker compose` command directly |
-| `video-worker <start\|stop\|restart\|status>` | Manage the enterprise video worker |
+| `video-worker export DIRECTORY` | Export the [EE offline worker](docs/jdmc.md#video-worker) for a separate host |
 | `uninstall` | Remove containers, networks, and optionally files, images, and Docker binaries; prompts before destructive steps |
 | `version` | Show the installed version |
 

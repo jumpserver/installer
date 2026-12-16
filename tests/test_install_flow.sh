@@ -69,8 +69,7 @@ perform_db_migrations() { record_stage migrations; [[ "${FAIL_STAGE}" != migrati
 ensure_current_installer_link() { record_stage link; [[ "${FAIL_STAGE}" != link ]]; }
 deploy_jdmc() { record_stage jdmc-deploy; [[ "${FAIL_STAGE}" != jdmc ]]; }
 report_install_version() { record_stage "success-install"; }
-stop_disabled_video_worker() { :; }
-prepare_video_worker_volume() { :; }
+check_video_worker_destination() { :; }
 prepare_ansible_executor() { :; }
 get_docker_compose_cmd_line() { printf 'docker compose\n'; }
 docker() { if [[ "$*" == 'compose up -d' ]]; then record_stage start; fi; }

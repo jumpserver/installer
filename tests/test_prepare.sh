@@ -22,7 +22,7 @@ fi
 printf 'PASS: downloaded artifacts require a matching SHA-256\n'
 
 printf '%s\n' 'USE_XPACK=1' 'NAMESPACE=registry.internal/custom' >"${test_dir}/config.txt"
-assert_contains "$(get_offline_image_manifest)" "registry.internal/custom/panda:${VERSION}"
+assert_contains "$(VERSION=v5.3.0-ee get_offline_image_manifest)" "registry.internal/custom/panda:v5.3.0-ee"
 if get_images | grep -q '/panda:' || get_enabled_services | grep -wq panda; then
   fail 'Panda must be bundled without becoming a local runtime service'
 fi
