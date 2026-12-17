@@ -13,8 +13,7 @@ UPGRADE_DATABASE_MIGRATION_STARTED=0
 UPGRADE_COMMITTED=0
 
 function verify_upgrade_version() {
-  required_version="v3.10.11"
-  current_version=$(get_config CURRENT_VERSION)
+  local current_version=$1 required_version="v3.10.11"
 
   if [[ -z "${current_version}" ]]; then
     log_error "$(gettext 'The current version is not detected, please check')"
@@ -127,9 +126,8 @@ function migrate_internal_mysql_root_password() {
     done
     [[ "${duplicate}" == "1" ]] || root_candidates+=("${candidate}")
   done
-  # Only a legacy standalone root login shared DB_PASSWORD. Application and
-  # HA accounts never supply a fallback administrator credential.
-  if [[ "${user}" == [Rr][Oo][Oo][Tt] && "$(get_config HA_MODE)" != "1" ]]; then
+  # A legacy built-in root login may have used DB_PASSWORD.
+  if [[ "${user}" == [Rr][Oo][Oo][Tt] ]]; then
     candidate=$(get_config DB_PASSWORD)
     if [[ -n "${candidate}" && "${candidate}" != *$'\n'* && "${candidate}" != *$'\r'* ]]; then
       root_candidates+=("${candidate}")
@@ -189,7 +187,6 @@ function migrate_internal_mysql_business_account() {
   host=$(get_config DB_HOST)
   [[ "${engine}" == [Mm][Yy][Ss][Qq][Ll] && "${host}" == "mysql" ]] || return 0
 
-  [[ "$(get_config HA_MODE)" != "1" ]] || return 0
   user=$(get_config DB_USER)
   [[ "${user}" == [Rr][Oo][Oo][Tt] ]] || return 0
 
@@ -239,9 +236,7 @@ function migrate_internal_mysql_business_account() {
 
 function remove_obsolete_containers() {
   local container existing_containers
-  # Kael and Magnus are current services. Keep their containers until the normal
-  # stop/recreate flow so PostgreSQL migration can record their restart intent.
-  local containers=("jms_guacamole" "jms_lina" "jms_luna" "jms_nginx" "jms_xpack" "jms_lb" "jms_omnidb" "jms_video" "jms_lion" "jms_facelive" "jms_panda")
+  local containers=("jms_guacamole" "jms_lina" "jms_luna" "jms_nginx" "jms_xpack" "jms_lb" "jms_omnidb" "jms_video" "jms_facelive" "jms_panda")
 
   # XRDP is still supported when explicitly enabled in the enterprise edition.
   if [[ "$(get_config_or_env USE_XPACK)" != "1" || "$(get_config_or_env XRDP_ENABLED)" != "1" ]]; then
@@ -276,7 +271,6 @@ function upgrade_config() {
   if docker image inspect -f '{{.Id}}' jumpserver/mysql:8.0 &>/dev/null; then
     docker tag jumpserver/mysql:8.0 mysql:8.0
   fi
-  check_and_set_config "CURRENT_VERSION" "${VERSION}"
   check_and_set_config "CLIENT_MAX_BODY_SIZE" "4096m"
   check_and_set_config "SERVER_HOSTNAME" "${HOSTNAME}"
   check_and_set_config "JUMPSERVER_ENABLE_FONT_SMOOTHING" "true"
@@ -386,12 +380,12 @@ function migrate_data_folder() {
 function migrate_config() {
   local component
 
-  prepare_jmsctl
+  prepare_jmsctl || log_warn "Could not update /usr/bin/jmsctl. Use ${PROJECT_DIR}/jmsctl.sh instead."
   migrate_compat_config "KOKO_SSH_PORT" "SSH_PORT" "2222"
   migrate_compat_config "RAZOR_RDP_PORT" "RDP_PORT" "3389"
   migrate_compat_config "VIDEO_WORKER_ENABLED" "VIDEO_ENABLED" ""
   migrate_compat_config "VIDEO_WORKER_ENABLED" "VIDEO_ENABLE" ""
-  for component in CORE AI CELERY KOKO CHEN WEB MAGNUS RAZOR XRDP NEC; do
+  for component in CORE AI KOKO WEB MAGNUS RAZOR XRDP NEC; do
     migrate_compat_config "${component}_ENABLED" "${component}_ENABLE" ""
   done
 }
@@ -405,18 +399,6 @@ function update_config_if_need() {
   set_openbao || exit 1
   migrate_data_folder || exit 1
   clean_file
-}
-
-function backup_config() {
-  VOLUME_DIR=$(get_config VOLUME_DIR)
-  BACKUP_DIR="${VOLUME_DIR}/db_backup"
-  CURRENT_VERSION=$(get_config CURRENT_VERSION)
-  backup_config_file="${BACKUP_DIR}/config-${CURRENT_VERSION}-$(date +%F_%T).conf"
-  if [[ ! -d ${BACKUP_DIR} ]]; then
-    mkdir -p "${BACKUP_DIR}" || return 1
-  fi
-  cp "${CONFIG_FILE}" "${backup_config_file}" || return 1
-  echo "$(gettext 'Back up to') ${backup_config_file}"
 }
 
 function persist_installer_version() {
@@ -509,7 +491,7 @@ function backup_db() {
     # Avoid an implicit docker run pull when the offline client is unavailable.
     log_warn "External database backup image ${db_image} is unavailable."
     backup_failed=1
-  elif ! bash "${SCRIPT_DIR}/5_db_backup.sh"; then
+  elif ! bash "${SCRIPT_DIR}/5_db_backup.sh" full "${VERSION}"; then
     backup_failed=1
   fi
 
@@ -535,7 +517,7 @@ function db_migrations() {
     if [[ "${confirm}" == "y" ]]; then
       echo
       cd "${PROJECT_DIR}" || exit 1
-      bash ./jmsctl.sh stop || {
+      bash ./jmsctl.sh stop --skip-jdmc || {
         log_error "Failed to stop JumpServer containers before database migration"
         exit 1
       }
@@ -560,28 +542,52 @@ function db_migrations() {
 }
 
 function clean_images() {
-  current_version=$(get_config CURRENT_VERSION)
+  local previous_version=$1 to_version=$2 namespace images image old_tag new_tag confirm=y
+  local override pinned_tags= jdmc_warning=${3:-} failed=0
+  local -a old_images=()
 
-  if [[ -z "${to_version}" || -z "${current_version}" ]];then
+  if [[ -z "${to_version}" || -z "${previous_version}" ]]; then
     echo "to_version or current_version is empty, skip clean images"
-    return
+    return 0
   fi
 
-  if [[ "${current_version}" == "${to_version}" ]]; then
+  if [[ "${previous_version}" == "${to_version}" ]]; then
     echo "current_version is equal to to_version, skip clean images"
-    return
+    return 0
   fi
 
-  namespace=$(get_config_or_env NAMESPACE jumpserver)
-  namespace=${namespace%/}
-  old_images=$(docker images --format "{{.Repository}}:{{.Tag}}" | grep "${namespace}/" | grep "${current_version}" || true)
-  if [[ -n "${old_images}" ]]; then
-    confirm="y"
-    read_from_input confirm "$(gettext 'Do you need to clean up the old version image')?" "y/n" "${confirm}"
-    if [[ "${confirm}" == "y" ]]; then
-      echo "${old_images}" | xargs docker rmi -f || true
-    fi
+  namespace=$(get_image_namespace)
+  # Keep all tags of the configured JDMC image, including previous-release tags.
+  override=$(get_jdmc_image_override)
+  if [[ -n "$override" ]]; then
+    pinned_tags=$(docker image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$override" 2>/dev/null) || pinned_tags=${override#docker.io/}
   fi
+  images=$(docker images --format '{{.Repository}}:{{.Tag}}') || return 1
+  while IFS= read -r image; do
+    [[ "${image%/*}" == "${namespace}" ]] || continue
+    if [[ -n "$jdmc_warning" && "$image" == "$namespace/jdmc:$previous_version" ]]; then continue; fi
+    [[ $'\n'"${pinned_tags}"$'\n' != *$'\n'"$image"$'\n'* ]] || continue
+    if [[ "${image%:*}" == "${namespace}/ansible-executor" ]]; then
+      # CE and EE can share an executor tag across an edition change.
+      old_tag=$(VERSION="${previous_version}" get_ansible_executor_tag 2>/dev/null) || continue
+      new_tag=$(VERSION="${to_version}" get_ansible_executor_tag 2>/dev/null) || continue
+      [[ "${old_tag}" != "${new_tag}" && "${image##*:}" == "${old_tag}" ]] || continue
+    elif [[ "${image##*:}" != "${previous_version}" ]]; then
+      continue
+    fi
+    old_images+=("${image}")
+  done <<<"${images}"
+
+  if (( ${#old_images[@]} == 0 )); then
+    log_warn "No images eligible for cleanup in ${namespace} for version ${previous_version}, skipping"
+    return 0
+  fi
+  read_from_input confirm "$(gettext 'Do you need to clean up the old version image')?" "y/n" "${confirm}"
+  [[ "${confirm}" == "y" ]] || return 0
+  for image in "${old_images[@]}"; do
+    remove_local_image "${image}" -f || failed=1
+  done
+  return "${failed}"
 }
 
 function upgrade_docker() {
@@ -592,13 +598,19 @@ function upgrade_docker() {
       read_from_input confirm "$(gettext 'Do you need upgrade Docker binaries')?" "y/n" "${confirm}"
       if [[ "${confirm}" == "y" ]]; then
         echo
+        local archive="${BASE_DIR}/docker/docker.tar.gz"
+        if [[ -f "${archive}" ]]; then
+          verify_sha256 "${archive}" "${DOCKER_BIN_SHA256}" || return 1
+        else
+          prepare_docker_bin || return 1
+        fi
         cd "${PROJECT_DIR}" || exit 1
-        bash ./jmsctl.sh down
+        bash ./jmsctl.sh down --skip-jdmc || return 1
         sleep 2s
         echo
-        systemctl stop docker
+        systemctl stop docker || return 1
         cd "${BASE_DIR}" || exit 1
-        install_docker
+        copy_docker || return 1
         check_docker_install
         check_docker_start
       fi
@@ -607,24 +619,35 @@ function upgrade_docker() {
 }
 
 function upgrade_compose() {
-  if check_root && [[ -f "/usr/local/libexec/docker/cli-plugins/docker-compose" || -f "$HOME/.docker/cli-plugins/docker-compose" ]]; then
-    if ! docker compose version | grep ${DOCKER_COMPOSE_VERSION} &>/dev/null; then
-      echo
-      echo -e "$(docker compose version) \033[33m-->\033[0m Docker Compose version \033[32m${DOCKER_COMPOSE_VERSION}\033[0m"
-      confirm="n"
-      read_from_input confirm "$(gettext 'Do you need upgrade Docker Compose')?" "y/n" "${confirm}"
-      if [[ "${confirm}" == "y" ]]; then
-        echo
-        cd "${BASE_DIR}" || exit 1
-        check_compose_install
-        check_docker_compose
-      fi
-    fi
-  fi
+  local plugin current_version
+  check_root || return 0
+  plugin=$(docker info --format '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}') || plugin=""
+  case "${plugin}" in
+    "/usr/local/libexec/docker/cli-plugins/docker-compose"|"${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins/docker-compose")
+      if [[ -L "${plugin}" ]]; then
+        log_warn "Skipping Docker Compose upgrade: managed externally via symlink ${plugin}"
+        return 0
+      fi ;;
+    *)
+      log_warn "Skipping Docker Compose upgrade: unmanaged or unknown plugin path (${plugin:-unknown})"
+      return 0 ;;
+  esac
+
+  current_version=$(docker compose version --short) || return 1
+  [[ "${current_version#v}" != "${DOCKER_COMPOSE_VERSION#v}" ]] || return 0
+  echo -e "Docker Compose ${current_version} \033[33m-->\033[0m \033[32m${DOCKER_COMPOSE_VERSION}\033[0m"
+  local confirm=n
+  read_from_input confirm "$(gettext 'Do you need upgrade Docker Compose')?" "y/n" "${confirm}"
+  [[ "${confirm}" == "y" ]] || return 0
+
+  check_compose_install "${plugin}" || return 1
+  check_docker_compose "${DOCKER_COMPOSE_VERSION}"
 }
 
 function main() {
-  local installer_version_before_upgrade target_version
+  local installer_version_before_upgrade previous_version target_version jdmc_warning=
+  if can_manage_existing_jdmc; then check_jdmc_ha_transition || exit 1; fi
+  check_jdmc_deployment "${target:-}" || exit 1
   trap cleanup_failed_upgrade EXIT
   write_upgrade_recovery_state running || exit 1
   cd "${PROJECT_DIR}" || exit 1
@@ -663,9 +686,10 @@ function main() {
 
   export VERSION="${to_version}"
   echo
-  verify_upgrade_version || exit 1
+  previous_version=$(get_config CURRENT_VERSION)
+  verify_upgrade_version "${previous_version}" || exit 1
   echo
-  check_compose_install
+  check_compose_install || exit 1
 
   echo_yellow "\n2. $(gettext 'Backup Configuration File')"
   if ! backup_config; then
@@ -675,27 +699,44 @@ function main() {
   # Database backup starts a Core container using the target version.
   # Load the offline images before that container is created.
   echo_yellow "\n3. $(gettext 'Loading Docker Image')"
-  if ! POSTGRESQL_MAJOR_UPGRADE=1 ALLOW_MISSING_DB_IMAGE=1 bash "${BASE_DIR}/3_load_images.sh"; then
+  if ! POSTGRESQL_MAJOR_UPGRADE=1 ALLOW_MISSING_DB_IMAGE=1 bash "${BASE_DIR}/3_load_images.sh" "${to_version}" business; then
     log_error "$(gettext 'Failed to load Docker images')"
     exit 1
   fi
 
   echo_yellow "\n4. $(gettext 'Backup database')"
   UPGRADE_CONFIG_CHANGED=1
+  if is_jdmc_enabled; then
+    if ! bash "${BASE_DIR}/3_load_images.sh" "${to_version}" jdmc; then
+      jdmc_warning="JDMC image unavailable. Load the target JDMC image and retry the upgrade"
+    elif ! deploy_jdmc; then
+      jdmc_warning="JDMC deployment failed. Inspect the error and retry the upgrade"
+    fi
+    if [[ -n "$jdmc_warning" ]]; then warn_jdmc_unavailable "$jdmc_warning"; fi
+  fi
   migrate_internal_mysql_root_password || exit 1
   backup_db
 
   echo_yellow "\n5. $(gettext 'Update Configuration File')"
   update_config_if_need
-  configure_jdmc || {
-    log_error "Failed to configure JDMC"
-    exit 1
-  }
+  if [[ "$(get_config CELERY_ENABLED)" == 0 || "$(get_config CORE_ENABLED)" == 0 ]]; then
+    log_warn "Core and Celery now share CORE_ENABLED. Review this node's role before starting the upgraded deployment."
+  fi
+  log_warn "Core now runs Celery. CELERY_PRIVILEGED is not inherited. If Ansible Docker isolation is disabled, check local bwrap permissions. Prefer enabling isolation. CORE_PRIVILEGED=true grants host privileges to the entire Core container and requires recreation."
+  if is_jdmc_enabled && ! configure_jdmc; then
+    export JDMC_CALLBACK_UNAVAILABLE=1
+    jdmc_warning="JDMC callback setup failed. After repair, run ./jmsctl.sh restart jdmc, ./jmsctl.sh start core from this installer"
+    warn_jdmc_unavailable "$jdmc_warning"
+  fi
 
   echo_yellow "\n6. $(gettext 'Apply database changes')"
   echo "$(gettext 'Changing database schema may take a while, please wait patiently')"
   write_upgrade_recovery_state recovery_required || exit 1
   UPGRADE_DATABASE_MIGRATION_STARTED=1
+  retire_merged_services stop || {
+    log_error "Failed to stop services merged into Core, KoKo or Razor; retry the upgrade"
+    exit 1
+  }
   upgrade_internal_postgresql || {
     log_error "PostgreSQL migration did not complete; business remains stopped. Retry the same upgrade."
     exit 1
@@ -707,20 +748,16 @@ function main() {
   db_migrations
 
   echo_yellow "\n7. $(gettext 'Upgrade Docker')"
-  # Binary updates can change into scripts/. Keep subsequent Compose calls
-  # in the installer root, where their relative configuration paths resolve.
+  # These helpers may cd into scripts/ to install binaries. Recovery runs
+  # Compose with paths relative to the installer root.
   (upgrade_docker) || exit 1
   (upgrade_compose) || exit 1
+
+  # A failed switch must leave the old version and pending PostgreSQL recovery available for retry.
   ensure_current_installer_link || {
     log_error "Failed to update /opt/current/installer"
     exit 1
   }
-  upgrade_jdmc || {
-    jdmc_status=$?
-    log_error "Failed to upgrade JDMC"
-    exit "${jdmc_status}"
-  }
-
   persist_installer_version || {
     log_error "Failed to update ${STATIC_ENV}"
     exit 1
@@ -739,14 +776,22 @@ function main() {
   }
   UPGRADE_COMMITTED=1
   trap - EXIT
-  installation_log "upgrade"
+  retire_merged_services remove || {
+    log_error "Upgrade applied, but standalone container cleanup failed; retry the upgrade"
+    exit 1
+  }
 
   echo_yellow "\n8. $(gettext 'Cleanup Image')"
-  clean_images
+  clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
 
   echo_yellow "\n9. $(gettext 'Upgrade successfully. You can now restart the program')"
   echo "cd ${PROJECT_DIR}"
-  echo "./jmsctl.sh start"
+  if [[ -n "$jdmc_warning" ]]; then
+    log_warn "$jdmc_warning"
+    echo "./jmsctl.sh start --skip-jdmc"
+  else
+    echo "./jmsctl.sh start"
+  fi
   echo -e "\n"
 }
 

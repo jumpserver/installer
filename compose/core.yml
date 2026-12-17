@@ -6,10 +6,13 @@ services:
     ulimits:
       core: 0
     restart: always
-    command: start web
+    stop_grace_period: 130s
+    privileged: ${CORE_PRIVILEGED:-false}
+    command: start all
     env_file:
       - ${CONFIG_FILE}
     environment:
+      LC_ALL: C.UTF-8
       TIME_ZONE: ${TZ:-Asia/Shanghai}
       ANSIBLE_EXECUTOR_GATEWAY_HOST: ${ANSIBLE_EXECUTOR_CORE_GATEWAY_HOST:-core}
     volumes:

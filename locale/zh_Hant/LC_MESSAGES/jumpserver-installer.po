@@ -31,7 +31,7 @@ msgstr "備份失敗"
 
 #: scripts/5_db_backup.sh:56
 msgid "Backup succeeded! The backup file has been saved to"
-msgstr "備份成功! 備份文件已存放至"
+msgstr "備份成功! 備份檔案已存放至"
 
 #: scripts/utils.sh:230
 msgid "no default"
@@ -56,11 +56,11 @@ msgstr "未找到命令, 請先安裝"
 
 #: scripts/utils.sh:461
 msgid "Check Configuration File"
-msgstr "檢查配置文件"
+msgstr "檢查設定檔"
 
 #: scripts/utils.sh:462
 msgid "Path to Configuration file"
-msgstr "配置檔案位置"
+msgstr "設定檔位置"
 
 #: scripts/utils.sh:604 scripts/1_config_jumpserver.sh:237
 #: scripts/7_upgrade.sh:212
@@ -69,11 +69,11 @@ msgstr "表結構變更失敗"
 
 #: scripts/utils.sh:686
 msgid "Failed to pull image"
-msgstr "拉取鏡像失敗"
+msgstr "拉取映像檔失敗"
 
 #: scripts/6_db_restore.sh:15 scripts/8_uninstall.sh:70
 msgid "Make sure you have a backup of data, this operation is not reversible"
-msgstr "請確認已經備份好相關數據, 此操作不可逆"
+msgstr "請確認已經備份好相關資料, 此操作不可逆"
 
 #: scripts/6_db_restore.sh:18
 msgid "file does not exist"
@@ -87,7 +87,7 @@ msgstr "開始還原資料庫"
 msgid ""
 "Database recovery failed. Please check whether the database file is complete "
 "or try to recover manually"
-msgstr "資料庫恢復失敗. 請檢查資料庫文件是否完整, 或嘗試手動恢復"
+msgstr "資料庫恢復失敗. 請檢查資料庫檔案是否完整, 或嘗試手動恢復"
 
 #: scripts/6_db_restore.sh:55
 msgid "Database recovered successfully"
@@ -99,7 +99,7 @@ msgstr "格式錯誤"
 
 #: scripts/6_db_restore.sh:70
 msgid "The backup file does not exist"
-msgstr "備份文件不存在"
+msgstr "備份檔案不存在"
 
 #: scripts/2_install_docker.sh:16
 msgid "Failed to extract docker.tar.gz"
@@ -115,7 +115,7 @@ msgstr "權限被拒絕, 跳過..."
 
 #: scripts/2_install_docker.sh:139
 msgid "Do you want to support IPv6"
-msgstr "是否需要支持 IPv6"
+msgstr "是否需要支援 IPv6"
 
 #: scripts/2_install_docker.sh:189
 msgid "Install Docker"
@@ -123,7 +123,7 @@ msgstr "安裝 Docker"
 
 #: scripts/2_install_docker.sh:192
 msgid "Configure Docker"
-msgstr "配置 Docker"
+msgstr "設定 Docker"
 
 #: scripts/2_install_docker.sh:194
 msgid "Start Docker"
@@ -131,11 +131,11 @@ msgstr "啟動 Docker"
 
 #: scripts/1_config_jumpserver.sh:8
 msgid "Configure Private Key"
-msgstr "配置私鑰"
+msgstr "設定私鑰"
 
 #: scripts/1_config_jumpserver.sh:28
 msgid "Configure Persistent Directory"
-msgstr "配置數據持久化目錄"
+msgstr "設定資料持久化目錄"
 
 #: scripts/1_config_jumpserver.sh:31
 msgid "Do you need custom persistent store, will use the default directory"
@@ -145,7 +145,7 @@ msgstr "是否需要自訂持久化儲存的路徑？不自訂將使用預設目
 msgid ""
 "To modify the persistent directory such as logs video, you can select your "
 "largest disk and create a directory in it, such as"
-msgstr "修改日誌錄影等持久化的目錄，可以找個最大的磁碟，並創建目錄，如"
+msgstr "修改日誌錄影等持久化的目錄，可以找個最大的磁碟，並建立目錄，如"
 
 #: scripts/1_config_jumpserver.sh:35
 msgid ""
@@ -183,7 +183,7 @@ msgstr "請輸入資料庫的密碼"
 
 #: scripts/1_config_jumpserver.sh:106
 msgid "Configure DB"
-msgstr "配置資料庫"
+msgstr "設定資料庫"
 
 #: scripts/1_config_jumpserver.sh:116
 msgid "Do you want to use external MySQL"
@@ -219,7 +219,7 @@ msgstr "請輸入 Redis Sentinel 的密碼"
 
 #: scripts/1_config_jumpserver.sh:186
 msgid "Configure Redis"
-msgstr "配置 Redis"
+msgstr "設定 Redis"
 
 #: scripts/1_config_jumpserver.sh:188
 msgid "Please enter Redis Engine"
@@ -235,11 +235,11 @@ msgstr "無效的 Redis 模式"
 
 #: scripts/1_config_jumpserver.sh:214
 msgid "Configure External Access"
-msgstr "配置外部訪問"
+msgstr "設定外部訪問"
 
 #: scripts/1_config_jumpserver.sh:220
 msgid "Do you need to customize the JumpServer external port"
-msgstr "是否需要配置 JumpServer 對外訪問埠"
+msgstr "是否需要設定 JumpServer 對外訪問埠"
 
 #: scripts/1_config_jumpserver.sh:222
 msgid "JumpServer web port"
@@ -263,24 +263,23 @@ msgstr "初始化資料庫"
 
 #: scripts/3_load_images.sh:19
 msgid "Docker image not found"
-msgstr "未找到 Docker 鏡像文件"
+msgstr "未找到 Docker 映像檔"
 
 #: scripts/3_load_images.sh:30
 msgid "Docker image ID file not found"
-msgstr "未找到 Docker 鏡像 ID 文件"
+msgstr "未找到 Docker 映像檔 ID 檔案"
 
 #: scripts/3_load_images.sh:39
 msgid "Docker image ID file is empty"
-msgstr "Docker 鏡像 ID 文件為空"
+msgstr "Docker 映像檔 ID 檔案為空"
 
 #: scripts/3_load_images.sh:35
-#, fuzzy
 msgid "Error loading image"
-msgstr "載入 Docker 鏡像"
+msgstr "載入映像檔失敗"
 
 #: scripts/3_load_images.sh:38
 msgid "Docker image loaded, skipping"
-msgstr "鏡像已載入, 跳過"
+msgstr "映像檔已載入, 跳過"
 
 #: scripts/8_uninstall.sh:19 scripts/8_uninstall.sh:33
 #: scripts/8_uninstall.sh:38 scripts/8_uninstall.sh:50
@@ -291,19 +290,19 @@ msgstr "正在清理"
 
 #: scripts/8_uninstall.sh:28
 msgid "Do you need to clean up the Docker binaries"
-msgstr "是否需要清理 Docker 二進制文件"
+msgstr "是否需要清理 Docker 二進位檔案"
 
 #: scripts/8_uninstall.sh:48 scripts/8_uninstall.sh:57
 msgid "Do you need to clean up the Docker Compose binaries"
-msgstr "是否需要清理 Docker Compose 二進制文件"
+msgstr "是否需要清理 Docker Compose 二進位檔案"
 
 #: scripts/8_uninstall.sh:74
 msgid "Are you clean up JumpServer files"
-msgstr "是否清理 JumpServer 相關文件"
+msgstr "是否清理 JumpServer 相關檔案"
 
 #: scripts/8_uninstall.sh:88
 msgid "Do you need to clean up the Docker image"
-msgstr "是否清理 Docker 鏡像"
+msgstr "是否清理 Docker 映像檔"
 
 #: scripts/8_uninstall.sh:95
 msgid "Cleanup complete"
@@ -323,19 +322,19 @@ msgstr "下載失敗, 請檢查網路是否正常"
 
 #: scripts/0_prepare.sh:28 scripts/0_prepare.sh:41
 msgid "Using cache"
-msgstr "使用緩存文件"
+msgstr "使用快取檔案"
 
 #: scripts/0_prepare.sh:57 scripts/7_upgrade.sh:45
 msgid "Docker is not running, please install and start"
-msgstr "Docker 沒有運行, 請安裝並啟動"
+msgstr "Docker 未執行, 請安裝並啟動"
 
 #: scripts/0_prepare.sh:83
 msgid "The image has been saved, skipping"
-msgstr "已保存過該鏡像, 跳過"
+msgstr "已儲存過該映像檔, 跳過"
 
 #: scripts/0_prepare.sh:87
 msgid "Save image"
-msgstr "保存鏡像"
+msgstr "儲存映像檔"
 
 #: scripts/0_prepare.sh:97
 msgid "Preparing Docker offline package"
@@ -343,21 +342,21 @@ msgstr "準備 Docker 離線包"
 
 #: scripts/0_prepare.sh:102
 msgid "Preparing image offline package"
-msgstr "準備鏡像離線包"
+msgstr "準備映像檔離線包"
 
 #: scripts/4_install_jumpserver.sh:11
 msgid ""
 "The current Linux system does not support systemd management. Please deploy "
 "docker by yourself before running this script again"
 msgstr ""
-"當前 Linux 系統不支持 systemd 管理, 請先自行部署 docker 後再重新運行此腳本"
+"目前 Linux 系統不支援 systemd 管理, 請先自行部署 docker 後再重新執行此腳本"
 
 #: scripts/4_install_jumpserver.sh:15
 msgid ""
 "The current Linux system does not support systemd management. Please deploy "
 "docker-compose by yourself before running this script again"
 msgstr ""
-"當前 Linux 系統不支持 systemd 管理, 請先自行部署 docker-compose 後再重新運行"
+"目前 Linux 系統不支援 systemd 管理, 請先自行部署 docker-compose 後再重新執行"
 "此腳本"
 
 #: scripts/4_install_jumpserver.sh:39
@@ -382,7 +381,7 @@ msgstr "Web 訪問"
 
 #: scripts/4_install_jumpserver.sh:68
 msgid "Default username"
-msgstr "預設用戶"
+msgstr "預設使用者"
 
 #: scripts/4_install_jumpserver.sh:68
 msgid "Default password"
@@ -402,19 +401,19 @@ msgstr "官方網站"
 
 #: scripts/4_install_jumpserver.sh:78
 msgid "Documentation"
-msgstr "官方文檔"
+msgstr "官方文件"
 
 #: scripts/4_install_jumpserver.sh:88
 msgid "Install and Configure Docker"
-msgstr "安裝配置 Docker"
+msgstr "安裝設定 Docker"
 
 #: scripts/4_install_jumpserver.sh:93 scripts/7_upgrade.sh:296
 msgid "Loading Docker Image"
-msgstr "載入 Docker 鏡像"
+msgstr "載入 Docker 映像檔"
 
 #: scripts/4_install_jumpserver.sh:97
 msgid "Install and Configure JumpServer"
-msgstr "安裝配置 JumpServer"
+msgstr "安裝設定 JumpServer"
 
 #: scripts/7_upgrade.sh:21
 msgid "The current version is not detected, please check"
@@ -423,7 +422,7 @@ msgstr "未偵測到目前應用程式的有效版本, 請檢查"
 #: scripts/7_upgrade.sh:26
 msgid ""
 "Your current version does not meet the minimum requirements. Please upgrade"
-msgstr "您當前的版本不滿足最低要求, 請先升級"
+msgstr "您目前的版本不滿足最低要求, 請先升級"
 
 #: scripts/7_upgrade.sh:179
 msgid "Back up to"
@@ -441,7 +440,7 @@ msgstr "跳過備份資料庫"
 msgid ""
 "Detected that the JumpServer container is running. Do you want to close the "
 "container and continue to upgrade"
-msgstr "檢測到 JumpServer 正在運行, 是否需要關閉並繼續升級"
+msgstr "偵測到 JumpServer 正在執行, 是否需要關閉並繼續升級"
 
 #: scripts/7_upgrade.sh:214
 msgid "Failed to change the table structure. Continue to upgrade"
@@ -449,7 +448,7 @@ msgstr "表結構變更失敗, 是否繼續"
 
 #: scripts/7_upgrade.sh:227
 msgid "Do you need to clean up the old version image"
-msgstr "是否需要清理舊版本鏡像文件"
+msgstr "是否需要清理舊版本映像檔"
 
 #: scripts/7_upgrade.sh:240
 msgid "Do you need upgrade Docker binaries"
@@ -469,7 +468,7 @@ msgstr "備份資料庫"
 
 #: scripts/7_upgrade.sh:302
 msgid "Backup Configuration File"
-msgstr "備份配置文件"
+msgstr "備份設定檔"
 
 #: scripts/7_upgrade.sh:305
 msgid "Apply database changes"
@@ -481,7 +480,7 @@ msgstr "資料庫結構變更可能需要一段時間，請耐心等待"
 
 #: scripts/7_upgrade.sh:309
 msgid "Cleanup Image"
-msgstr "清理鏡像"
+msgstr "清理映像檔"
 
 #: scripts/7_upgrade.sh:312
 msgid "Upgrade Docker"
@@ -489,27 +488,27 @@ msgstr "升級 Docker"
 
 #: scripts/7_upgrade.sh:318
 msgid "Upgrade successfully. You can now restart the program"
-msgstr "升級成功, 可以重新啟動程序了"
+msgstr "升級成功, 可以重新啟動程式了"
 
 #: scripts/config.sh:16
 msgid "Configuration ntp sync"
-msgstr "配置 NTP 時間同步"
+msgstr "設定 NTP 時間同步"
 
 #: scripts/config.sh:17
 msgid "Initialize configuration file"
-msgstr "初始化配置文件"
+msgstr "初始化設定檔"
 
 #: scripts/config.sh:18
 msgid "Configuration service port"
-msgstr "配置服務端口"
+msgstr "設定服務埠"
 
 #: scripts/config.sh:19
 msgid "Configuration web ssl"
-msgstr "配置 Web SSL 加密"
+msgstr "設定 Web SSL 加密"
 
 #: scripts/config.sh:20
 msgid "Configuration jumpserver environment"
-msgstr "配置 JumpServer"
+msgstr "設定 JumpServer"
 
 #: scripts/config.sh:35
 msgid "Do you want to restart the service"
@@ -521,7 +520,7 @@ msgstr "ntpdate 沒有安裝, 請先安裝"
 
 #: scripts/config.sh:47
 msgid "Please enter NTP SERVER"
-msgstr "請輸入 NTP 服務器地址"
+msgstr "請輸入 NTP 伺服器地址"
 
 #: scripts/config.sh:65 scripts/config.sh:128
 msgid "Please enter HTTP PORT"
@@ -568,14 +567,12 @@ msgid "Please enter RAZOR PORT"
 msgstr "請輸入 MAGNUS RAZOR 服務埠"
 
 #: scripts/config.sh:107
-#, fuzzy
 msgid "Please enter MAGNUS ORACLE PORT"
-msgstr "請輸入 MAGNUS ORACLE 服務埠範圍"
+msgstr "請輸入 MAGNUS ORACLE 服務埠"
 
 #: scripts/config.sh:112
-#, fuzzy
 msgid "Please enter NEC VNC PORT"
-msgstr "請輸入 KOKO SSH 服務埠"
+msgstr "請輸入 NEC VNC 服務埠"
 
 #: scripts/config.sh:130
 msgid "Please enter SERVER NAME"
@@ -583,27 +580,27 @@ msgstr "請輸入 Nginx server_name 值"
 
 #: scripts/config.sh:139
 msgid "Please enter SSL CERTIFICATE FILE Absolute path"
-msgstr "請輸入 SSL 證書文件絕對路徑"
+msgstr "請輸入 SSL 憑證檔案絕對路徑"
 
 #: scripts/config.sh:141
 msgid "SSL CERTIFICATE FILE not exists"
-msgstr "SSL 證書文件不存在"
+msgstr "SSL 憑證檔案不存在"
 
 #: scripts/config.sh:147
 msgid "Please enter SSL CERTIFICATE KEY FILE Absolute path"
-msgstr "請輸入 SSL 證書私鑰文件絕對路徑"
+msgstr "請輸入 SSL 憑證私鑰檔案絕對路徑"
 
 #: scripts/config.sh:149
 msgid "SSL CERTIFICATE KEY FILE not exists"
-msgstr "SSL 證書私鑰文件不存在"
+msgstr "SSL 憑證私鑰檔案不存在"
 
 #: scripts/config.sh:167
 msgid "Please enter the environment variable key"
-msgstr "請輸入配置文件中的 key"
+msgstr "請輸入設定檔中的 key"
 
 #: scripts/config.sh:176
 msgid "Please enter the environment variable value"
-msgstr "請輸入配置文件中的 value"
+msgstr "請輸入設定檔中的 value"
 
 #: scripts/config.sh:179
 msgid "The operation changes are as follows"
@@ -611,19 +608,19 @@ msgstr "操作變動如下"
 
 #: scripts/config.sh:184
 msgid "Do you want to update the environment variable"
-msgstr "是否更新配置"
+msgstr "是否更新設定"
 
 #: scripts/config.sh:191
 msgid "The environment variable has not changed"
-msgstr "配置沒有變更"
+msgstr "設定沒有變更"
 
 #: scripts/config.sh:196
 msgid "Do you want to continue to add environment variables"
-msgstr "是否需要繼續添加或修改配置"
+msgstr "是否需要繼續添加或修改設定"
 
 #: scripts/config.sh:206 jmsctl.sh:17
 msgid "Configuration file not found"
-msgstr "未找到配置文件"
+msgstr "未找到設定檔"
 
 #: jmsctl.sh:18
 msgid "If you are upgrading from v1.5.x, please copy the config.txt To"
@@ -631,7 +628,7 @@ msgstr "如果您從 v1.5.x 版本升級，請將先前目錄中的 config.txt �
 
 #: jmsctl.sh:23
 msgid "There is a problem with the soft connection, Please update it again"
-msgstr "軟鏈接存在問題, 請重新更新"
+msgstr "軟連結存在問題, 請重新更新"
 
 #: jmsctl.sh:42
 msgid "JumpServer Deployment Management Script"
@@ -647,7 +644,7 @@ msgstr "升級 JumpServer"
 
 #: jmsctl.sh:53
 msgid "Configuration  Tools"
-msgstr "配置工具"
+msgstr "設定工具"
 
 #: jmsctl.sh:54
 msgid "Start     JumpServer"
@@ -671,11 +668,11 @@ msgstr "下線   JumpServer"
 
 #: jmsctl.sh:62
 msgid "Loading docker image"
-msgstr "載入 Docker 鏡像"
+msgstr "載入 Docker 映像檔"
 
 #: jmsctl.sh:64
 msgid "Data recovery through database backup file"
-msgstr "通過資料庫備份文件恢復數據"
+msgstr "通過資料庫備份檔案恢復資料"
 
 #: jmsctl.sh:65
 msgid "Execute the original docker compose command"
@@ -687,7 +684,7 @@ msgstr "查看日誌"
 
 #: jmsctl.sh:121
 msgid "The current version is up to date"
-msgstr "當前版本已是最新"
+msgstr "目前版本已是最新"
 
 #: jmsctl.sh:126
 msgid "The latest version is"
@@ -695,7 +692,7 @@ msgstr "最新版本是"
 
 #: jmsctl.sh:155 jmsctl.sh:161
 msgid "Unsupported Operating System Error"
-msgstr "錯誤: 不支持的操作系統"
+msgstr "錯誤: 不支援的作業系統"
 
 #: jmsctl.sh:156
 msgid "macOS installer please see"

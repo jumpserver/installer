@@ -1,7 +1,7 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postgresql-upgrade-standalone.sh"
 
-common_services=(core kael celery ansible-executor koko chen web)
-xpack_services=(magnus razor xrdp video-worker nec)
+common_services=(core ansible-executor koko web)
+xpack_services=(razor xrdp video-worker)
 
 
 function get_enabled_services() {
@@ -55,7 +55,7 @@ function get_db_images_file() {
 function get_internal_postgresql_data_version() {
   local volume_dir version_file data_version
   [[ "$(get_config DB_ENGINE)" == "postgresql" ]] || return 0
-  [[ "$(get_config DB_HOST)" == "postgresql" || "$(get_config HA_MODE)" == "1" ]] || return 0
+  [[ "$(get_config DB_HOST)" == "postgresql" ]] || return 0
   volume_dir=$(get_config VOLUME_DIR)
   [[ -n "${volume_dir}" ]] || return 0
   version_file="${volume_dir}/postgresql/data/PG_VERSION"
@@ -132,8 +132,7 @@ function get_postgresql_compose_files() {
 function prepare_postgresql_parent_directory() {
   # The shared Compose now binds PGDATA's parent even while using an old image.
   # Allow the container's postgres UID to traverse it without opening PGDATA.
-  # Existing HA mounts and permissions are changed only by coordinated cutover.
-  [[ "$(get_config DB_HOST)" == postgresql && "$(get_config HA_MODE)" != 1 ]] || return 0
+  [[ "$(get_config DB_HOST)" == postgresql ]] || return 0
   local volume_dir parent mode
   volume_dir=$(get_config VOLUME_DIR)
   [[ -n "${volume_dir}" ]] || return 0
@@ -218,7 +217,6 @@ function get_docker_compose_services() {
   use_es=$(get_config USE_ES)
   use_minio=$(get_config USE_MINIO)
   use_loki=$(get_config USE_LOKI)
-  ha_mode=$(get_config HA_MODE)
   use_xpack=$(get_config_or_env USE_XPACK)
   services=$(get_enabled_services)
 
@@ -226,13 +224,13 @@ function get_docker_compose_services() {
     info=(get_db_info)
     case "${db_engine}" in
       mysql)
-        [[ "${db_host}" == "mysql" || "${ha_mode}" == "1" ]] && services+=" mysql"
+        [[ "${db_host}" == "mysql" ]] && services+=" mysql"
         ;;
       postgresql)
-        [[ "${db_host}" == "postgresql" || "${ha_mode}" == "1" ]] && services+=" postgresql"
+        [[ "${db_host}" == "postgresql" ]] && services+=" postgresql"
         ;;
     esac
-    [[ "${redis_host}" == "redis" || "${ha_mode}" == "1" || -n "${redis_expose_port}" ]] && services+=" redis"
+    [[ "${redis_host}" == "redis" || -n "${redis_expose_port}" ]] && services+=" redis"
   fi
 
   [[ "${use_es}" == "1" ]] && services+=" es"
@@ -253,22 +251,29 @@ function get_docker_compose_cmd_line() {
   http_port=$(get_config HTTP_PORT)
   cap_addon=$(get_config CAP_ADDON)
 
-  cmd="docker compose"
+  cmd="env"
+  # Older Web images select the JDMC proxy using USE_XPACK from Compose.
+  if [[ "$(get_config_or_env USE_XPACK)" == 1 ]] && ! is_enterprise_edition; then
+    cmd+=" USE_XPACK=0"
+  fi
+  services=$(get_docker_compose_services "ignore_db")
+  if [[ " ${services} " == *" ansible-executor "* ]]; then
+    local executor_tag
+    executor_tag=$(get_ansible_executor_tag) || return 1
+    cmd+=" ANSIBLE_EXECUTOR_TAG=${executor_tag}"
+  fi
+  cmd+=" docker compose"
   if [[ "${use_ipv6}" != "1" ]]; then
     cmd+=" -f compose/network.yml"
   else
     cmd+=" -f compose/network-v6.yml"
   fi
-  services=$(get_docker_compose_services "ignore_db")
-
-  for service in $services; do
-      if [[ "${service}" == "ansible-executor" ]]; then
-        local executor_tag
-        executor_tag=$(get_ansible_executor_tag) || return 1
-        cmd="env ANSIBLE_EXECUTOR_TAG=${executor_tag} ${cmd}"
-      fi
-      cmd+=" -f compose/${service}.yml"
+  for service in ${services}; do
+    cmd+=" -f compose/${service}.yml"
   done
+  if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
+    if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/jdmc.yml"; fi
+  fi
 
   if [[ "${ignore_db}" != "ignore_db" ]]; then
     db_yml=$(get_db_compose_yml) || return 1
@@ -277,12 +282,13 @@ function get_docker_compose_cmd_line() {
     fi
   fi
 
-  if [[ -n "${https_port}" && "${https_port}" != "0" ]]; then
-    cmd+=" -f compose/web.https.yml"
-  fi
-
-  if [[ -n "${http_port}" && "${http_port}" != "0" ]]; then
-    cmd+=" -f compose/web.http.yml"
+  if [[ " ${services} " == *" web "* ]]; then
+    if [[ -n "${https_port}" && "${https_port}" != "0" ]]; then
+      cmd+=" -f compose/web.https.yml"
+    fi
+    if [[ -n "${http_port}" && "${http_port}" != "0" ]]; then
+      cmd+=" -f compose/web.http.yml"
+    fi
   fi
 
   if [[ "${cap_addon}" == "1" ]]; then
@@ -311,6 +317,38 @@ function get_video_worker_cmd_line() {
 function video_worker_can_start() {
   [[ "$(get_config_or_env USE_XPACK)" == "1" && \
      "$(get_config_or_env VIDEO_WORKER_ENABLED)" != "0" ]]
+}
+
+function retire_merged_services() {
+  local action=$1 target=${2:-} service container_id
+  local -a services
+  case "${target}" in
+    core) services=(celery) ;;
+    koko) services=(chen kael lion) ;;
+    razor) services=(magnus nec) ;;
+    '') services=(celery chen kael lion magnus nec) ;;
+    celery|chen|kael|lion|magnus|nec) services=("${target}") ;;
+    *) return 1 ;;
+  esac
+  for service in "${services[@]}"; do
+    container_id=$(docker ps -aq --filter "name=^/jms_${service}$" \
+      --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-jms}" \
+      --filter "label=com.docker.compose.service=${service}") || return 1
+    [[ -n "${container_id}" ]] || continue
+    case "${action}" in
+      stop)
+        # Keep the old services stopped across daemon restarts.
+        docker update --restart=no "${container_id}" >/dev/null || return 1
+        docker stop "${container_id}" >/dev/null || return 1
+        echo_check "Stopped standalone jms_${service}"
+        ;;
+      remove)
+        docker rm "${container_id}" >/dev/null || return 1
+        echo_check "Removed standalone jms_${service} and retained its volumes"
+        ;;
+      *) return 1 ;;
+    esac
+  done
 }
 
 function stop_disabled_video_worker() {
@@ -357,7 +395,12 @@ function prepare_services_for_start() {
       }
     fi
     case "${service#jms_}" in
-      chen) prepare_chen_volume "${image}" "${owner}" || return 1 ;;
+      chen)
+        # JDMC can still prepare an installed container during an HA upgrade.
+        if [[ "${from_containers}" == 1 ]]; then
+          prepare_chen_volume "${image}" "${owner}" || return 1
+        fi
+        ;;
       video-worker) prepare_video_worker_volume "${image}" "${owner}" || return 1 ;;
       ansible-executor|ansible_executor) prepare_ansible_executor "${image}" || return 1 ;;
     esac
@@ -367,7 +410,7 @@ function prepare_services_for_start() {
 function prepare_chen_volume() {
   [[ "$(get_config_or_env CHEN_ENABLED)" != "0" ]] || return 0
   local image owner data_dir folder
-  image=${1:-"$(get_image_namespace)/chen:${VERSION}"}
+  image=$1
   owner=${2:-}
   if [[ -z "${owner}" ]]; then
     owner=$(docker image inspect -f '{{.Config.User}}' "${image}") || {
@@ -456,7 +499,6 @@ function get_db_compose_yml() {
   target=${1:-"all"}
   db_host=$(get_config DB_HOST)
   redis_host=$(get_config REDIS_HOST)
-  ha_mode=$(get_config HA_MODE)
   db_images_file=$(get_db_info "file") || return 1
   redis_expose_port=$(get_config REDIS_EXPOSE_PORT)
 
@@ -466,13 +508,13 @@ function get_db_compose_yml() {
 
   cmd=""
   if [[ "${target}" == "all" || "${target}" == "db" ]]; then
-      if [[ "${db_host}" == "mysql" || "${db_host}" == "postgresql" || "${ha_mode}" == "1" ]]; then
+      if [[ "${db_host}" == "mysql" || "${db_host}" == "postgresql" ]]; then
         db_images_file=$(get_db_images_file) || return 1
         cmd+=" -f ${db_images_file}"
       fi
   fi
   if [[ "${target}" == "all" || "${target}" == "redis" ]]; then
-    if [[ "${redis_host}" == "redis" || "${ha_mode}" == "1" || -n "${redis_expose_port}" ]]; then
+    if [[ "${redis_host}" == "redis" || -n "${redis_expose_port}" ]]; then
       cmd+=" -f compose/redis.yml"
       if [[ -n "${redis_expose_port}" ]]; then
         cmd+=" -f compose/redis.port.yml"
@@ -507,7 +549,10 @@ function get_db_compose_cmd() {
 function get_db_migrate_compose_cmd() {
   cmd=$(get_db_compose_cmd "all") || return 1
   cmd+=" -f compose/init-db.yml"
-  echo "$cmd"
+  if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
+    cmd+=" -f compose/jdmc.yml"
+  fi
+  echo "${cmd}"
 }
 
 function create_db_ops_env() {
@@ -607,8 +652,9 @@ function get_current_version() {
   echo "${current_version}"
 }
 
-function installation_log() {
-  local telemetry_enabled
+# Count successful online installs by version. Never call from upgrade or uninstall.
+function report_install_version() {
+  local telemetry_enabled url
   telemetry_enabled=$(get_config INSTALLATION_TELEMETRY_ENABLED true)
   case "${telemetry_enabled}" in
     0|false|False|FALSE|no|No|NO) return 0 ;;
@@ -616,9 +662,6 @@ function installation_log() {
   if [ -d "${BASE_DIR}/images" ]; then
     return
   fi
-  product=js
-  install_type=$1
-  version=$(get_current_version)
-  url="https://community.fit2cloud.com/installation-analytics?product=${product}&type=${install_type}&version=${version}"
-  curl -fsS --connect-timeout 5 -m 10 "${url}" &>/dev/null
+  url="https://community.fit2cloud.com/installation-analytics?product=js&type=install&version=${VERSION}"
+  curl -fsS --connect-timeout 5 -m 10 "${url}" &>/dev/null || true
 }

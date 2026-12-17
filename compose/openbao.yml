@@ -4,11 +4,6 @@ services:
       openbao-init:
         condition: service_healthy
 
-  celery:
-    depends_on:
-      openbao-init:
-        condition: service_healthy
-
   openbao:
     image: openbao/openbao:2.6.0
     container_name: jms_openbao

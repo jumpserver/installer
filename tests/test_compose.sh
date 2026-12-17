@@ -20,13 +20,16 @@ default_config=$(
   export JS_CONFIG_DIR="${test_dir}"
   . ./scripts/utils.sh
   compose_cmd=$(get_docker_compose_cmd_line)
-  assert_contains "${compose_cmd}" 'compose/kael.yml' 'default Compose command must include Kael'
   if [[ "${compose_cmd}" == *'compose/ai.yml'* ]]; then
     fail 'default Compose command must not include the removed AI service'
   fi
   ${compose_cmd} --env-file "${CONFIG_FILE}" config
 )
-assert_contains "${default_config}" 'jms_kael' 'rendered Compose config must contain Kael'
+assert_contains "${default_config}" 'container_name: jms_koko'
+assert_contains "${default_config}" 'target: /opt/kael/data' 'KoKo must reuse the persistent Kael data directory'
+assert_contains "${default_config}" 'source: /data/jumpserver/kael/data'
+assert_contains "${default_config}" 'KAEL_ENABLED: "1"'
+[[ "${default_config}" != *'jms_chen'* && "${default_config}" != *'jms_kael'* && "${default_config}" != *'jms_lion'* ]] || fail 'standalone Chen, Kael and Lion containers must be absent'
 assert_contains "${default_config}" 'published: "5001"' 'Koko Web Proxy must publish the configured external port'
 assert_contains "${default_config}" 'target: 5001' 'Koko Web Proxy must use container port 5001'
 assert_contains "${default_config}" 'WEB_PROXY_BIND_HOST: 0.0.0.0' 'Koko Web Proxy must listen on the container network'
@@ -59,15 +62,46 @@ if [[ "${ce_config}" == *'jms_video-worker'* ]]; then
 fi
 printf 'PASS: CE excludes video-worker and disables KoKo submission\n'
 
+(
+  cd "${TEST_ROOT}"
+  export JS_CONFIG_DIR="${TEST_TMP_ROOT}/compose-ee"
+  mkdir -p "${JS_CONFIG_DIR}/jdmc/config/core"
+  cp config-example.txt "${JS_CONFIG_DIR}/config.txt"
+  . ./scripts/utils.sh
+  export VERSION=v5.2.0-ee USE_XPACK=1
+  set_config VOLUME_DIR "${JS_CONFIG_DIR}/jumpserver"
+  set_config HTTP_PORT 8080
+  gen_safe_config >/dev/null
+  compose_cmd=$(get_docker_compose_cmd_line)
+  ${compose_cmd} --env-file "${CONFIG_FILE}" config --format json >"${JS_CONFIG_DIR}/stack.json"
+  python3 - "${JS_CONFIG_DIR}/stack.json" <<'PYTEST'
+import json
+import sys
+
+services = json.load(open(sys.argv[1]))['services']
+assert not services['core'].get('ports'), 'Core must not publish a host port'
+published = [(name, port['target']) for name, service in services.items()
+             for port in service.get('ports', []) if str(port['published']) == '8080']
+assert published == [('web', 80)], published
+assert any(v['target'] == '/run/jdmc-core' and v['read_only'] for v in services['core']['volumes'])
+hosts = services['core']['extra_hosts']
+for alias in ('host.docker.internal', 'jdmc.host.internal'):
+    assert hosts.count(alias + '=host-gateway') == 1, hosts
+PYTEST
+)
+printf 'PASS: EE Web is the only service publishing host port 8080 with JDMC enabled\n'
+
 custom_web_proxy_config=$(
   cd "${TEST_ROOT}"
   export JS_CONFIG_DIR="${test_dir}"
   export KOKO_WEB_PROXY_PORT=15001
+  export KAEL_ENABLED=0
   . ./scripts/utils.sh
   compose_cmd=$(get_docker_compose_cmd_line)
   ${compose_cmd} --env-file "${CONFIG_FILE}" config
 )
 assert_contains "${custom_web_proxy_config}" 'published: "15001"' 'KOKO_WEB_PROXY_PORT must override the published Web Proxy port'
+assert_contains "${custom_web_proxy_config}" 'KAEL_ENABLED: "0"'
 
 printf '%s\n' \
   'USE_XPACK=1' \
@@ -94,8 +128,8 @@ offline_manifest=$(
   . ./scripts/utils.sh
   get_offline_image_manifest
 )
-assert_contains "${offline_manifest}" 'jumpserver/kael:' 'offline manifest must contain the Kael image'
-for optional_image in elasticsearch minio grafana/loki grafana/promtail; do
+assert_contains "${offline_manifest}" 'jumpserver/koko:'
+for optional_image in jumpserver/chen: jumpserver/kael: jumpserver/lion: elasticsearch minio grafana/loki grafana/promtail; do
   if [[ "${offline_manifest}" == *"${optional_image}"* ]]; then
     fail "optional image must not be included in the offline manifest: ${optional_image}"
   fi
@@ -117,26 +151,29 @@ import json
 import sys
 config = json.load(open(sys.argv[1]))
 services = config['services']
+assert services['koko']['healthcheck'] == {
+    'test': ['CMD-SHELL', 'check http://localhost:5000/koko/health/'],
+    'interval': '10s', 'timeout': '5s', 'retries': 3, 'start_period': '10s',
+}
 assert bool(config['networks']['executor'].get('enable_ipv6')) == bool(int(sys.argv[2]))
 assert bool(config['networks']['net'].get('enable_ipv6')) == bool(int(sys.argv[2]))
 assert config['networks']['executor']['ipam']['config'][0]['subnet'] == sys.argv[3]
-for name in ('core', 'celery'):
-    service = services[name]
-    assert bool(service.get('privileged')) == (name == 'celery'), name
-    assert all('docker.sock' not in v['source'] for v in service['volumes']), name
-    env = service['environment']
-    assert 'ANSIBLE_EXECUTION_BACKEND' not in env
-    assert 'ANSIBLE_DOCKER_ENABLED' not in env
-    for key in ('HOST', 'PORT', 'PRIVATE_KEY', 'KNOWN_HOSTS'):
-        assert 'ANSIBLE_EXECUTOR_' + key not in env
-    assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == name
-    assert set(service['networks']) == {'net', 'executor'}
-    credential_mount = next(v for v in service['volumes'] if v['target'] == '/run/jms-executor')
-    assert credential_mount['read_only']
+service = services['core']
+assert not service.get('privileged')
+assert all('docker.sock' not in v['source'] for v in service['volumes'])
+env = service['environment']
+assert 'ANSIBLE_EXECUTION_BACKEND' not in env
+assert 'ANSIBLE_DOCKER_ENABLED' not in env
+for key in ('HOST', 'PORT', 'PRIVATE_KEY', 'KNOWN_HOSTS'):
+    assert 'ANSIBLE_EXECUTOR_' + key not in env
+assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == 'core'
+assert set(service['networks']) == {'net', 'executor'}
+credential_mount = next(v for v in service['volumes'] if v['target'] == '/run/jms-executor')
+assert credential_mount['read_only']
 executor = services['ansible-executor']
 assert set(executor['networks']) == {'executor'}
 for name, service in services.items():
-    if name not in ('core', 'celery', 'ansible-executor'):
+    if name not in ('core', 'ansible-executor'):
         assert 'executor' not in service.get('networks', {}), name
 assert executor['image'].endswith('/ansible-executor:dev')
 assert executor['pull_policy'] == 'never'
@@ -164,12 +201,13 @@ python3 - "${test_dir}/native-ansible.json" <<'PYTEST'
 import json
 import sys
 services = json.load(open(sys.argv[1]))['services']
-for name in ('core', 'celery'):
-    env = services[name]['environment']
-    assert env['ANSIBLE_DOCKER_ENABLED'] == 'false'
-    assert 'ANSIBLE_EXECUTION_BACKEND' not in env
+env = services['core']['environment']
+assert env['ANSIBLE_DOCKER_ENABLED'] == 'false'
+assert 'ANSIBLE_EXECUTION_BACKEND' not in env
 assert 'ansible-executor' in services
-assert services['celery']['privileged'] is True
+assert 'celery' not in services
+assert services['core']['command'] == ['start', 'all']
+assert not services['core'].get('privileged')
 PYTEST
 printf 'PASS: existing Ansible isolation setting is passed through without forcing SSH\n'
 
@@ -177,20 +215,20 @@ printf 'PASS: existing Ansible isolation setting is passed through without forci
   cd "${TEST_ROOT}"
   export JS_CONFIG_DIR="${ce_dir}"
   . ./scripts/utils.sh
-  set_config CELERY_PRIVILEGED false
+  set_config CORE_PRIVILEGED true
   compose_cmd=$(get_docker_compose_cmd_line)
-  ${compose_cmd} --env-file "${CONFIG_FILE}" config --format json >"${test_dir}/unprivileged-celery.json"
-  set_config CELERY_PRIVILEGED ''
+  ${compose_cmd} --env-file "${CONFIG_FILE}" config --format json >"${test_dir}/privileged-core.json"
+  set_config CORE_PRIVILEGED false
 )
-python3 - "${test_dir}/unprivileged-celery.json" <<'PYTEST'
+python3 - "${test_dir}/privileged-core.json" <<'PYTEST'
 import json
 import sys
 services = json.load(open(sys.argv[1]))['services']
-for name in ('core', 'celery', 'ansible-executor'):
-    assert not services[name].get('privileged'), name
+for name in ('core', 'ansible-executor'):
+    assert bool(services[name].get('privileged')) == (name == 'core'), name
     assert all('docker.sock' not in v['source'] for v in services[name]['volumes']), name
 PYTEST
-printf 'PASS: Celery privileged mode can be explicitly disabled\n'
+printf 'PASS: Core privileged mode requires explicit opt-in\n'
 
 (
   cd "${TEST_ROOT}"
@@ -211,15 +249,14 @@ import json
 import sys
 services = json.load(open(sys.argv[1]))['services']
 assert 'ansible-executor' not in services
-for name in ('core', 'celery'):
-    env = services[name]['environment']
-    assert env['ANSIBLE_EXECUTOR_HOST'] == 'remote-executor.example'
-    assert env['ANSIBLE_EXECUTOR_PORT'] == '2223'
-    assert env['ANSIBLE_EXECUTOR_PRIVATE_KEY'] == '/run/custom/client'
-    assert env['ANSIBLE_EXECUTOR_KNOWN_HOSTS'] == '/run/custom/known_hosts'
-    assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == name + '.example'
+env = services['core']['environment']
+assert env['ANSIBLE_EXECUTOR_HOST'] == 'remote-executor.example'
+assert env['ANSIBLE_EXECUTOR_PORT'] == '2223'
+assert env['ANSIBLE_EXECUTOR_PRIVATE_KEY'] == '/run/custom/client'
+assert env['ANSIBLE_EXECUTOR_KNOWN_HOSTS'] == '/run/custom/known_hosts'
+assert env['ANSIBLE_EXECUTOR_GATEWAY_HOST'] == 'core.example'
 PYTEST
-printf 'PASS: separate caller networks and tunnel addresses in IPv4, IPv6 and external-executor configurations\n'
+printf 'PASS: Core network and tunnel address in IPv4, IPv6 and external-executor configurations\n'
 
 printf 'PASS: default and all-feature Compose configurations render\n'
 printf 'PASS: optional infrastructure images stay out of the offline manifest\n'

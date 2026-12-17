@@ -167,16 +167,18 @@ DOMAINS=
 
 # Configure the components that do not need to be started, by default all components will be started, if you do not need a certain component, you can set {component name}_ENABLED to 0 to turn it off
 # CORE_ENABLED=0
-# KAEL_ENABLED=0
-# CELERY_ENABLED=0
 # KOKO_ENABLED=0
-# CHEN_ENABLED=0
 # WEB_ENABLED=0
 # VIDEO_WORKER_ENABLED=0
 
-# Celery keeps privileged mode for local Ansible execution with bwrap.
-# SSH-only deployments can disable it; changing this requires recreating Celery.
-# CELERY_PRIVILEGED=true
+# The Chen workbench follows KOKO_ENABLED. Set KAEL_ENABLED=0 to disable
+# the bundled Kael process and its Web route.
+# KAEL_ENABLED=0
+
+# Core runs the web server, Celery workers and Beat. SSH execution needs no privileges.
+# If local Playbooks require privileged bwrap, set this to true and recreate Core.
+# This grants extra host privileges to the web server as well as the workers.
+CORE_PRIVILEGED=false
 
 # Ansible Docker isolation uses the persistent SSH executor (no Docker socket or privileged mode).
 # The existing ANSIBLE_DOCKER_ENABLED feature setting controls SSH versus local execution.
@@ -188,8 +190,7 @@ DOMAINS=
 # ANSIBLE_EXECUTOR_PORT=2222
 # ANSIBLE_EXECUTOR_PRIVATE_KEY=/run/jms-executor/client
 # ANSIBLE_EXECUTOR_KNOWN_HOSTS=/run/jms-executor/known_hosts
-# Tunnel addresses must point back to the process creating the tunnel.
-# ANSIBLE_EXECUTOR_GATEWAY_HOST=celery
+# Both web and Celery tunnels must return to this Core node.
 # ANSIBLE_EXECUTOR_CORE_GATEWAY_HOST=core
 # ANSIBLE_EXECUTOR_MEMORY=4g
 # ANSIBLE_EXECUTOR_CPUS=2
@@ -204,7 +205,8 @@ DOMAINS=
 # ENABLE_VIDEO_WORKER=true
 # VIDEO_WORKER_HOST=http://video-worker:9000
 
-# JDMC is installed as a mandatory host-side systemd service when USE_XPACK=1.
+# Enterprise nodes run jdmc.service on the host. Core authenticates over HTTPS.
+# JDMC_WEB_ADDR=0.0.0.0:9898
 # Community Edition does not download or install JDMC. JDMC inherits VOLUME_DIR
 # from the installer and has no separate enable/disable switch.
 
@@ -223,8 +225,11 @@ WEB_PROXY_ALLOWED_HOSTS=localhost,127.0.0.1
 # XPack package, invalid setting in open source version
 #
 KOKO_SSH_PORT=2222
+# Razor hosts the RDP, Magnus database proxy, and NEC VNC services in one EE container.
+# RAZOR_ENABLED=0
 RAZOR_RDP_PORT=3389
 MAGNUS_PORT=5525
+NEC_VNC_PORT=15900
 
 # XRDP is optional and disabled by default. Set it to 1 only when needed.
 XRDP_ENABLED=0
@@ -249,7 +254,9 @@ CURRENT_VERSION=
 # healthy during installation, upgrade, backup, and restore.
 CONTAINER_HEALTH_TIMEOUT=300
 
-# Anonymous installation lifecycle telemetry. Set to false to disable it.
+# Count installations by version. Each successful online install sends only
+# product=js, type=install and version to community.fit2cloud.com.
+# Set to false to disable. Offline installs, upgrades and uninstalls skip this request.
 INSTALLATION_TELEMETRY_ENABLED=true
 
 ################################ OpenBao Configuration ################################

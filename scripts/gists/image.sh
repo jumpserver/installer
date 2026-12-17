@@ -14,7 +14,7 @@ function is_external_db_image() {
 
   db_host=$(get_config DB_HOST)
   [[ -n "${db_host}" && "${db_host}" != "mysql" &&
-    "${db_host}" != "postgresql" && "$(get_config HA_MODE)" != "1" ]]
+    "${db_host}" != "postgresql" ]]
 }
 
 function should_skip_external_db_image() {
@@ -91,18 +91,35 @@ function emit_image_mapping() {
   printf '%s\t%s\t%s\n' "${source_image}" "${target_image}" "${exact_source}"
 }
 
+function emit_app_image_mapping() {
+  local service=$1 namespace=$2 override
+  if [[ "$service" == jdmc ]]; then
+    override=$(get_jdmc_image_override)
+    if [[ -n "$override" ]]; then
+      emit_image_mapping "$override" "$override" 1
+      return
+    fi
+  fi
+  emit_image_mapping "jumpserver/${service}:${VERSION}" "${namespace}/${service}:${VERSION}"
+}
+
 function get_image_mappings() {
   local use_xpack enabled_services service image db_image namespace executor_tag
+  local core_image_added=false koko_included=0 razor_included=0
 
   use_xpack=$(get_config_or_env USE_XPACK)
   namespace=$(get_image_namespace)
+  if [[ ${image_scope:-all} == jdmc ]]; then
+    emit_app_image_mapping jdmc "$namespace"
+    return
+  fi
   emit_image_mapping "redis:8.10.3-trixie" "redis:8.10.3-trixie"
   db_image=$(get_db_images)
   if [[ -n "${db_image}" ]] && ! should_skip_external_db_image "${db_image}"; then
     emit_image_mapping "${db_image}" "${db_image}"
   fi
   if [[ "${POSTGRESQL_MAJOR_UPGRADE:-0}" == 1 && "$(get_config DB_ENGINE)" == postgresql &&
-    ( "$(get_config DB_HOST)" == postgresql || "$(get_config HA_MODE)" == 1 ) && "${db_image}" != postgres:18.7-trixie ]]; then
+    "$(get_config DB_HOST)" == postgresql && "${db_image}" != postgres:18.7-trixie ]]; then
     emit_image_mapping postgres:18.7-trixie postgres:18.7-trixie
   fi
 
@@ -110,8 +127,26 @@ function get_image_mappings() {
   enabled_services=${enabled_services//,/ }
 
   for service in ${enabled_services}; do
+    # Older offline build lists may request a bundled component by name.
     case "${service}" in
-      "" | celery | jdmc | panda)
+      chen|kael|lion|koko)
+        [[ "${koko_included}" == 0 ]] || continue
+        service=koko
+        koko_included=1
+        ;;
+      magnus|nec|razor)
+        [[ "${use_xpack}" == "1" && "${razor_included}" == 0 ]] || continue
+        service=razor
+        razor_included=1
+        ;;
+    esac
+    case "${service}" in
+      "" | jdmc | panda)
+        ;;
+      core|celery)
+        [[ "$core_image_added" == false ]] || continue
+        emit_app_image_mapping core "$namespace"
+        core_image_added=true
         ;;
       ansible-executor)
         executor_tag=$(get_ansible_executor_tag) || return 1
@@ -120,9 +155,7 @@ function get_image_mappings() {
           "${namespace}/ansible-executor:${executor_tag}"
         ;;
       *)
-        emit_image_mapping \
-          "jumpserver/${service}:${VERSION}" \
-          "${namespace}/${service}:${VERSION}"
+        emit_app_image_mapping "$service" "$namespace"
         ;;
     esac
   done
@@ -137,10 +170,8 @@ function get_image_mappings() {
     image=$(get_openbao_image)
     emit_image_mapping "${image}" "${image}"
   fi
-  if should_include_jdmc_image; then
-    emit_image_mapping \
-      "jumpserver/jdmc:${VERSION}" \
-      "${namespace}/jdmc:${VERSION}"
+  if [[ ${image_scope:-all} != business ]] && is_jdmc_enabled; then
+    emit_app_image_mapping jdmc "$namespace"
   fi
 }
 
@@ -153,6 +184,27 @@ function get_pull_images() {
   done < <(get_image_mappings)
 
   echo "${images[@]}"
+}
+
+function remove_local_image() {
+  local image=$1 output status=0
+  shift
+
+  # The tag can disappear between listing images and confirming cleanup.
+  output=$(docker rmi "$@" "${image}" 2>&1) || status=$?
+  if [[ "${output}" != *$'\n'* ]]; then
+    case "${output}" in
+      "Error response from daemon: No such image: "*|"No such image: "*|"WARNING: No such image: "*)
+        log_warn "Image not found, skipping: ${image}"
+        return 0
+        ;;
+    esac
+  fi
+  if (( status != 0 )); then
+    log_error "Failed to remove image ${image}: ${output:-docker rmi exited with status ${status}}"
+    return 1
+  fi
+  printf '%s\n' "${output}"
 }
 
 function get_images() {
