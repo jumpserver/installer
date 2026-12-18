@@ -91,7 +91,27 @@ PY
   python3 -B "$script" --backup "$CONFIG_DIR/data" "$CONFIG_DIR/snapshot" "$CONFIG_DIR"
   cmp "$CONFIG_DIR/snapshot/streams.json" "$CONFIG_DIR/jumpwaf/streams.json"
   printf 'changed\n' >"$CONFIG_DIR/data/jumpwaf/config/gateway.toml"
-  python3 -B "$script" --restore-policy "$CONFIG_DIR/data" "$CONFIG_DIR/snapshot"
+  if [[ $EUID == 0 ]]; then
+    python3 -B "$script" --restore-policy "$CONFIG_DIR/data" "$CONFIG_DIR/snapshot"
+    expected_group=65534
+  else
+    # Exercise the same restore code without requiring chown to a foreign group on CI.
+    expected_group=$(id -g)
+    python3 -B - "$script" "$CONFIG_DIR/data" "$CONFIG_DIR/snapshot" <<'PYTEST'
+import importlib.util
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parent))
+spec = importlib.util.spec_from_file_location("prepare", sys.argv[1])
+prepare = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prepare)
+prepare.SERVICE_ID = os.getegid()
+prepare.restore_policy(sys.argv[2], sys.argv[3])
+PYTEST
+  fi
+  assert_eq "640:$expected_group" "$(stat -c '%a:%g' "$CONFIG_DIR/data/jumpwaf/config/gateway.toml")"
   grep -qx active-old "$CONFIG_DIR/data/jumpwaf/config/gateway.toml"
   [[ ! -e "$CONFIG_DIR/data/jumpgate" && ! -e "$CONFIG_DIR/jumpgate" ]] || fail 'split state'
   mkdir "$CONFIG_DIR/data/jumpgate"
