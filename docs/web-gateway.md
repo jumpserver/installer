@@ -1,0 +1,121 @@
+# Enterprise Web gateway
+
+[English](web-gateway.md) · [简体中文](zh-hans/web-gateway.md) · [繁體中文](zh-hant/web-gateway.md)
+
+## Upgrade from a JumpWAF pilot
+
+A fresh install uses `jumpgate/`. For each of the data and configuration roots, the installer reuses an existing `jumpwaf/` directory in place. Keep the old path for backups and for `streams.json` on those hosts. If both directory names exist under the same root, or either is a symlink, the installer stops. Reconcile the directories from a verified backup before retrying. Never run both gateways on the same ports.
+
+Use `WEB_GATEWAY=jumpgate` and `JUMPGATE_*` for new configuration. The previous selector and matching `JUMPWAF_*` settings continue to work. An explicitly empty new setting clears the corresponding old value. Keep the original issuer socket, private bridge and receiver aliases during a rolling upgrade. Old bookmarks under `/jumpwaf/` use a same-origin 307 when SSO is enabled. Both paths return 404 when it is disabled.
+
+Back up the matching installer, its configuration and volume before upgrading. A renamed installer baseline can be adopted while preserving custom policy. Other concurrent edits to managed routes require a manual merge before switching. Recover with the previous complete release and its configuration snapshot if needed.
+
+## Decide before upgrading
+
+| Installation | Web behavior |
+| --- | --- |
+| Community or a package without the gateway manifest | The existing NGINX service stays in place. Stale enterprise settings cannot activate the gateway. |
+| EE with the gateway manifest | The only Web image is `jumpgate:<version>-ee`. A legacy `WEB_GATEWAY=nginx` setting migrates to `jumpgate` after preflight. |
+
+The installer maintains both `.env` and `compose/.env` as links to the selected `config.txt`. Reusing an installer with a different `JS_CONFIG_DIR` repairs stale links. If either path is a regular file or directory, review and back it up, merge required settings into `config.txt`, and move the conflicting path aside before retrying.
+
+Unpack each version in a separate directory. Keep the previous installer at `/opt/current/installer`, its images, application data, policy, certificates and a restorable database backup. Check `jumpgate_revision` in the new package manifest. The installer verifies the image revision and configuration before migration. `WEB_ENABLED=0` skips gateway activation. If you use a local Video Worker, [prepare a separate node](jdmc.md#video-worker) first.
+
+Set the host's `config.txt` before upgrading. The default path is `/opt/jumpserver/config/config.txt`. Confirm the existing `HTTP_PORT`, `HTTPS_PORT`, `SSL_CERTIFICATE` and `SSL_CERTIFICATE_KEY`. Keep the certificate and key under `nginx/cert`. A missing configured pair stops activation. A bundled example key is replaced by a locally generated identity for JumpGate. On a fresh EE installation, the installer generates a unique self-signed certificate for localhost and the IPv4 and IPv6 loopback addresses. Upgrades preserve existing certificate and key files. Supply your own trusted certificate for user traffic.
+
+- When `USE_LB=0`, set `JUMPGATE_TRUSTED_PROXIES` to the actual immediate proxy CIDRs, for example `192.0.2.10/32,192.0.2.11/32`. Restrict network access to those load balancers. Avoid a catch-all network. With `USE_LB=1`, the gateway uses the direct peer.
+- Resolve missing proxy trust, legacy basic authentication, GM/T certificates, custom Web mounts and the Python 3.8+ prerequisite before upgrading. Incompatible settings stop the upgrade. Review custom NGINX directives and TCP entry points separately.
+- Schedule a maintenance window and drain active sessions. Recreating Web interrupts WebSockets and TCP connections and clears UDP sessions. JDMC still controls the handoff and writes in independent-data HA.
+
+When the upgrade selects JumpGate, a failed database backup stops unattended upgrades, including JDMC. An empty answer or timeout also stops the upgrade. JDMC and virtual app files are updated only after the backup step has been accepted. Fix the backup first. If you have already verified an external restore point, you can explicitly confirm the prompt or use the existing `SKIP_BACKUP_DB=1` option. NGINX keeps its previous confirmation behavior.
+
+New backup directories use mode `0700`. Configuration and database exports use `0600`, including compressed files. Existing directories and older files keep their permissions. Check historical backups and adjust backup-agent access if required. A duplicate name stops the export and preserves the existing file.
+
+On a JumpGate installation with Core and local Redis or a local database, a full stack shutdown first stops the enabled applications together. This keeps storage available while workers finish. If that step fails, inspect the application logs before retrying. The installer will leave storage running. A targeted service stop and `stop ignore_db` retain their existing behavior.
+
+## TCP and UDP listeners
+
+With the enterprise gateway enabled, `jms_web` publishes the external ports of enabled applications. XRDP is disabled by default. Existing host IPs and port numbers still apply, including mappings such as `KOKO_SSH_PORT=10.20.30.40:22222`. Containers retain their original direct paths. Loopback-only application bindings, host SSH, local databases and caches retain their existing publishers. CE keeps its original port mappings.
+
+| TCP | config.txt | JumpGate | Docker |
+| --- | --- | --- | --- |
+| 2222 | `KOKO_SSH_PORT` | `koko-ssh` | `koko:2222` |
+| 5001 | `KOKO_WEB_PROXY_PORT` | `koko-web-proxy` | `koko:5001` |
+| 3389 | `RAZOR_RDP_PORT` | `razor-rdp` | `razor:3389` |
+| 5525 | `MAGNUS_PORT` | `magnus-database` | `razor:5525` |
+| 15900 | `NEC_VNC_PORT` | `nec-vnc` | `razor:15900` |
+| 3390 | `XRDP_PORT` | `xrdp` | `xrdp:3390` |
+
+KoKo and Razor receive PROXY v1 on an internal network and trust only the gateway's single IPv4 address there. Reserve `172.30.255.248/29` or set `JUMPGATE_STREAM_SUBNET` to another unused private IPv4 /29. XRDP uses its native protocol.
+
+Clients connect directly by default. Only when a load balancer sends PROXY headers, set both `JUMPGATE_TCP_PROXY_STREAMS=koko-ssh,razor-rdp` and `JUMPGATE_TCP_TRUSTED_PROXIES=192.0.2.10/32` with the actual listeners and peer networks. Selected listeners require PROXY v1 or v2 from those trusted peers. They reject other peers and missing headers. HTTP forwarding trust is independent.
+
+No extra UDP port opens by default. To publish additional services, create `jumpgate/streams.json` relative to the directory containing `config.txt`. Use an IP on this host and upstream addresses reachable from Web. TCP and UDP can use the same port number. UDP keeps each session on one upstream and relays the original datagrams. Upstreams see the gateway address. Consult gateway access logs for the original client address.
+
+```json
+{
+  "branch-vpn": {
+    "protocol": "udp",
+    "published_address": "10.20.30.40:51820",
+    "endpoints": ["vpn-a:51820", "vpn-b:51820"],
+    "allow_cidrs": ["10.20.0.0/16"],
+    "idle_timeout_ms": 60000,
+    "max_sessions": 512
+  }
+}
+```
+
+The installer generates the Compose publications and the listener configuration together. After changing a bind address, protocol or port, run the commands below in a maintenance window. The `streams` command compares actual publications and running listeners before printing the paths. Inspect topology for resolved endpoints and session counts. The upgrade snapshot includes `streams.json` when present. During full recovery restore that file under `jumpgate/` in the original configuration directory.
+
+```sh
+./jmsctl.sh gateway check
+./jmsctl.sh gateway apply
+./jmsctl.sh gateway streams
+./jmsctl.sh gateway ctl topology
+./jmsctl.sh gateway ctl logs --protocol tcp --limit 20
+./jmsctl.sh gateway ctl logs --protocol udp --limit 20
+```
+
+## Run and verify
+
+From the new installer directory, use the standard upgrade sequence. For a fresh installation replace `upgrade` with `install`.
+
+```sh
+./jmsctl.sh upgrade
+./jmsctl.sh start
+./jmsctl.sh gateway status
+./jmsctl.sh gateway streams
+./jmsctl.sh gateway ctl ready
+```
+
+Use the last command when JumpGate is active. Verify the public origin, login, Web terminal, authorized recording download, JDMC and a representative asset session. Web access logs are under `$VOLUME_DIR/nginx/data/logs/jumpgate/`.
+
+On a running standalone site the installer verifies the old image against the previous release, stops application writers and tests the new gateway on its actual ports before schema changes. Stopped sites, standby nodes, same-version retries and PostgreSQL major upgrades use an isolated startup probe without publishing ports. Schedule an outage for either path.
+
+On a full JumpGate startup the installer waits up to `CONTAINER_HEALTH_TIMEOUT` seconds for the enabled local Core, KoKo, Kael and Razor endpoints. A timeout returns an error and keeps the gateway and its security policy in place. Starting only `web` checks the gateway itself.
+
+After the services have started, check the final site origin through its public routes. Use the real host and HTTPS port. For a local test, override DNS without changing TLS or the Host header.
+
+```sh
+python3 scripts/check-web-gateway.py https://jms.example.org --connect-ip 127.0.0.1
+```
+
+Requires Python 3.8+ and curl. Use `--ca /path/to/ca.pem` for a private CA. Add `--sso` or `--razor` when enabled. Use `--no-kael` only for disabled Kael and `--no-koko` for a site without both services. A nonzero exit means at least one failed probe. The script checks Core, its database and Redis, KoKo, `/kael/health/ready`, UI entry points and anonymous API access. It sends no credentials. Verify a real sign-in, WebSocket, asset session and recording separately.
+
+## Recover an installation
+
+- If preflight fails, fix the reported issue and retry. The running version stays in place.
+- If activation fails before migration on a running standalone site, the installer restores the configuration, policy and previously running services from the old release. The upgrade still exits with an error. Confirm the version, service health, login, workers and recordings. JDMC uses the previous installer and the original running-service list when recovery is safe.
+- If migration has started, keep writes stopped. Retry the same release or restore the complete previous release, including its matching database, application data, configuration, policy, certificates and original images. On a shared database coordinate all nodes. Never start an older application against a partially migrated database.
+
+This EE package has no NGINX switch. After editing gateway settings, use `./jmsctl.sh gateway check` followed by `./jmsctl.sh gateway apply`. A failed startup after migration requires investigation or full recovery.
+
+Before upgrades, archive `$VOLUME_DIR/jumpgate` and the site's certificates securely. The installer saves the active configuration and its template baseline in a private `.conf.jumpgate` directory beside the main config backup. It excludes the initial password file and the certificate store. A missing active policy with an existing baseline requires restoration. If both the policy and the installer template changed, compare `./jmsctl.sh gateway render` with `jumpgate/config/gateway.toml.installer-defaults`, merge the intended changes into `gateway.toml`, then update the baseline with the clean template. Preserve owner and mode, run `gateway check` and retry. Do not replace a customized policy with the clean template.
+
+## Enterprise console
+
+Review membership of `rbac.view_jdmc` before enabling sign-in. The resulting gateway session can modify configuration, even though the permission name says “view”.
+
+For managed sign-in, use matching enterprise Core, Web and Lina components on the same node. Configure one canonical HTTPS origin in `config.txt`, for example `JUMPGATE_SSO_ORIGIN=https://jumpserver.example.com`. Include a non-default port when used, omit port 443 and any path or trailing slash. Enable HTTPS locally or terminate TLS at a trusted load balancer. Run `./jmsctl.sh gateway check` and `./jmsctl.sh gateway apply`. Sign in to that exact JumpServer origin with an unlocked account granted `rbac.view_jdmc`. Open the gateway console from Settings. Core issues a short-lived, single-use ticket through a dedicated Unix socket. Remove the setting and reapply the gateway to turn off this entry.
+
+For local maintenance, `./jmsctl.sh gateway console` starts a temporary password console on `127.0.0.1:39090` until interrupted. Use an SSH local forward for remote access. Read the first password as root from `$VOLUME_DIR/jumpgate/bootstrap/initial-password`, store it securely and remove that handoff file. Do not publish the management port or mount the daemon socket into other services.

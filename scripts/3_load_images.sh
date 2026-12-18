@@ -8,7 +8,7 @@ cd "${BASE_DIR}" || return
 IMAGE_DIR="images"
 
 function load_image_files() {
-  local load_failed=0
+  local load_failed=0 alternate_id installed_id is_gateway checksum
 
   images=$(get_images)
   for image in ${images}; do
@@ -43,12 +43,39 @@ function load_image_files() {
       continue
     fi
 
-    if [[ -z "${image_id}" || "${image_id}" != "${saved_id}" ]]; then
+    alternate_id='' is_gateway=0
+    if gateway_bundled && [[ "$image" == */jumpgate:* ]]; then
+      is_gateway=1
+      if [[ -f "${sha256_path%.sha256}.config.sha256" ]]; then
+        alternate_id=$(cat "${sha256_path%.sha256}.config.sha256")
+        if [[ ! "$alternate_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+          log_error "Invalid image config digest for $image"
+          load_failed=1
+          continue
+        fi
+      fi
+    fi
+    if [[ -z "$image_id" || ( "$image_id" != "$saved_id" && "$image_id" != "$alternate_id" ) ]]; then
       echo
+      if [[ "$is_gateway" == 1 && -f "$IMAGE_DIR/$filename.sha256" ]]; then
+        checksum=$(awk 'NR==1{print $1}' "$IMAGE_DIR/$filename.sha256")
+        if [[ ! "$checksum" =~ ^[a-f0-9]{64}$ ]] ||
+           ! printf '%s  %s\n' "$checksum" "$IMAGE_DIR/$filename" | sha256sum -c --status; then
+          log_error "Invalid gateway archive checksum: $filename"
+          load_failed=1
+          continue
+        fi
+      fi
       if ! docker load <"${IMAGE_DIR}/${filename}"; then
         report_image_failure "${image}" "$(gettext 'Error loading image'): ${filename}" || load_failed=1
       elif ! docker image inspect "${image}" &>/dev/null; then
         report_image_failure "${image}" "$(gettext 'Docker image not found after loading'): ${image}" || load_failed=1
+      elif [[ "$is_gateway" == 1 ]]; then
+        installed_id=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
+        if [[ -z "$installed_id" || ( "$installed_id" != "$saved_id" && "$installed_id" != "$alternate_id" ) ]]; then
+          log_error "Gateway image ID differs from the offline manifest: $image"
+          load_failed=1
+        fi
       fi
     else
       echo "$(gettext 'Docker image loaded, skipping')"
@@ -60,8 +87,8 @@ function load_image_files() {
 function main() {
   # An upgrade can target a different tag from the one in static.env.
   local -x VERSION=${1:-${VERSION}}
-  # Panda belongs to remote publishers, even if packaging flags are inherited.
-  local INCLUDE_PANDA_IMAGE=0 image_scope=${2:-all}
+  # Panda and Video Worker belong to remote nodes, even if packaging flags are inherited.
+  local INCLUDE_PANDA_IMAGE=0 INCLUDE_VIDEO_WORKER_IMAGE=0 image_scope=${2:-all}
   case "$image_scope" in
     all|business) ;;
     jdmc) is_jdmc_enabled || return 1 ;;
@@ -73,7 +100,10 @@ function main() {
   else
     pull_images || return 1
   fi
-  if [[ "$image_scope" != jdmc ]] && ! prepare_virtualapp_resources; then
+  if [[ "$image_scope" != jdmc && "${DEFER_VIRTUALAPP_RESOURCES:-0}" != 1 ]]; then
+    prepare_video_worker_resource || return 1
+  fi
+  if [[ "$image_scope" != jdmc && "${DEFER_VIRTUALAPP_RESOURCES:-0}" != 1 ]] && ! prepare_virtualapp_resources; then
     log_warn 'Virtual app offline resources could not be prepared; installation will continue. Existing resources have been kept.'
   fi
   echo_done

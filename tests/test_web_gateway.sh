@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_helper.sh"
+cd "$TEST_ROOT"
+python3 -B tests/test_jumpgate_streams.py
+printf 'PASS: stream plans, backend handover, trust boundaries and live publication checks\n'
+export JS_CONFIG_DIR="$TEST_TMP_ROOT/gateway-test"
+mkdir -p "$JS_CONFIG_DIR"
+cp config-example.txt "$JS_CONFIG_DIR/config.txt"
+. ./scripts/utils.sh
+set_config VOLUME_DIR "$JS_CONFIG_DIR/data"
+set_config HTTP_PORT 19880
+set_config HTTPS_PORT 19443
+set_config CAP_ADDON 1
+set_config JUMPGATE_SSO_ORIGIN https://gateway.example:19443
+export VERSION=v5.3.0-ce USE_XPACK=0 JUMPGATE_BUNDLED=1 WEB_GATEWAY=jumpgate
+export NAMESPACE=offline/jms HOSTNAME=test-host
+for edition in ce stale-ce flag-disabled old; do
+  (
+    case "$edition" in
+      stale-ce) USE_XPACK=1 ;;
+      flag-disabled) VERSION=v5.3.0-ee ;;
+      old) VERSION=v5.2.0-ee USE_XPACK=1 JUMPGATE_BUNDLED=0 ;;
+    esac
+    assert_eq nginx "$(get_web_gateway)"
+    cmd=$(get_docker_compose_cmd_line)
+    assert_contains "$cmd" 'compose/web.yml'
+    [[ "$cmd" != *jumpgate* ]] || fail "$edition must ignore an EE gateway setting"
+    images=$(OFFLINE_IMAGE_SERVICES=web,jumpgate get_images)
+    [[ "$images" != *jumpgate* ]] || fail "$edition must never pull the private gateway"
+  )
+done
+printf 'PASS: CE, stale EE settings and unbundled releases retain NGINX\n'
+
+export VERSION=v5.3.0-rc.1-ee USE_XPACK=1
+unset WEB_GATEWAY
+# A live pilot must retain its mounts and old variables on first upgrade.
+(
+  export JS_CONFIG_DIR="$TEST_TMP_ROOT/legacy-gateway"
+  export CONFIG_DIR="$JS_CONFIG_DIR" CONFIG_FILE="$JS_CONFIG_DIR/config.txt"
+  mkdir -p "$CONFIG_DIR/jumpwaf" "$CONFIG_DIR/data/jumpwaf/config"
+  cp config-example.txt "$CONFIG_FILE"
+  set_config VOLUME_DIR "$CONFIG_DIR/data"
+  set_config WEB_GATEWAY jumpwaf
+  set_config HTTPS_PORT 19443
+  set_config JUMPWAF_SSO_ORIGIN https://legacy.example:19443
+  set_config JUMPWAF_TRUSTED_PROXIES 192.0.2.50/32
+  set_config JUMPWAF_LOG_RETENTION_DAYS 17
+  set_config JUMPWAF_STREAM_SUBNET 172.30.253.248/29
+  printf 'active-old\n' >"$CONFIG_DIR/data/jumpwaf/config/gateway.toml"
+  printf 'defaults-old\n' >"$CONFIG_DIR/data/jumpwaf/config/gateway.toml.installer-defaults"
+  printf '{}\n' >"$CONFIG_DIR/jumpwaf/streams.json"
+  assert_eq jumpgate "$(get_web_gateway)"
+  assert_eq jumpwaf "$(gateway_data_name)"
+  assert_eq 192.0.2.50/32 "$(get_config_or_env JUMPGATE_TRUSTED_PROXIES)"
+  assert_eq '' "$(JUMPGATE_TRUSTED_PROXIES= get_config_or_env JUMPGATE_TRUSTED_PROXIES)"
+  cmd=$(get_docker_compose_cmd_line)
+  assert_contains "$cmd" "JMS_GATEWAY_DIR=jumpwaf"
+  assert_contains "$cmd" "compose/core.jumpgate.yml"
+  if docker compose version >/dev/null 2>&1; then
+    gen_safe_config >/dev/null
+    ${cmd} --env-file "$CONFIG_FILE" config --format json >"$CONFIG_DIR/old.json"
+    python3 - "$CONFIG_DIR/old.json" <<'PY'
+import json, os, sys
+services = json.load(open(sys.argv[1]))["services"]
+web = services["web"]
+assert set(v["source"] for v in web["volumes"] if v["target"] == "/etc/jumpgate/config") == {
+    os.environ["CONFIG_DIR"] + "/data/jumpwaf/config"}
+assert web["environment"]["JUMPGATE_LOG_RETENTION_DAYS"] == "17"
+assert web["environment"]["JUMPGATE_TRUSTED_PROXIES"] == "192.0.2.50/32"
+assert services["core"]["environment"]["JMS_JUMPGATE_SSO_ORIGIN"] == "https://legacy.example:19443"
+assert services["core"]["environment"]["JMS_JUMPWAF_SSO_ORIGIN"] == "https://legacy.example:19443"
+assert services["koko"]["environment"]["TRUSTED_PROXY_CIDRS"] == "172.30.253.250/32"
+PY
+  fi
+  printf 'JUMPGATE_TRUSTED_PROXIES=\nJUMPGATE_SSO_ORIGIN=\n' >>"$CONFIG_FILE"
+  assert_eq '' "$(get_config_or_env JUMPGATE_TRUSTED_PROXIES)"
+  [[ "$(get_docker_compose_cmd_line)" != *core.jumpgate.yml* ]] || fail 'old SSO value re-enabled'
+  if docker compose version >/dev/null 2>&1; then
+    cmd=$(get_docker_compose_cmd_line)
+    ${cmd} --env-file "$CONFIG_FILE" config --format json >"$CONFIG_DIR/disabled.json"
+    python3 - "$CONFIG_DIR/disabled.json" <<'PY'
+import json, sys
+services = json.load(open(sys.argv[1]))["services"]
+assert not services["web"]["environment"]["JUMPGATE_TRUSTED_PROXIES"]
+assert not services["web"]["environment"]["JUMPGATE_SSO_ORIGIN"]
+assert not services["core"]["environment"].get("JMS_JUMPGATE_SSO_ORIGIN")
+PY
+  fi
+  script=$SCRIPT_DIR/jumpgate-prepare.py
+  python3 -B "$script" --backup "$CONFIG_DIR/data" "$CONFIG_DIR/snapshot" "$CONFIG_DIR"
+  cmp "$CONFIG_DIR/snapshot/streams.json" "$CONFIG_DIR/jumpwaf/streams.json"
+  printf 'changed\n' >"$CONFIG_DIR/data/jumpwaf/config/gateway.toml"
+  python3 -B "$script" --restore-policy "$CONFIG_DIR/data" "$CONFIG_DIR/snapshot"
+  grep -qx active-old "$CONFIG_DIR/data/jumpwaf/config/gateway.toml"
+  [[ ! -e "$CONFIG_DIR/data/jumpgate" && ! -e "$CONFIG_DIR/jumpgate" ]] || fail 'split state'
+  mkdir "$CONFIG_DIR/data/jumpgate"
+  if get_docker_compose_cmd_line >/dev/null 2>&1; then fail 'ambiguous storage accepted'; fi
+  if python3 -B "$script" --backup "$CONFIG_DIR/data" "$CONFIG_DIR/unsafe" 2>/dev/null; then
+    fail 'ambiguous backup accepted'
+  fi
+)
+printf 'PASS: legacy JumpWAF names, Compose mounts, proxy trust, backup, recovery and conflicting storage\n'
+assert_eq jumpgate "$(get_web_gateway)"
+cmd=$(get_docker_compose_cmd_line)
+for overlay in web.jumpgate.yml web.jumpgate.https.yml web.http.yml core.jumpgate.yml cap_addon.core.yml; do
+  assert_contains "$cmd" "compose/$overlay"
+done
+[[ "$cmd" != *'compose/web.yml'* && "$cmd" != *'compose/web.https.yml'* ]] || fail 'two Web definitions'
+images=$(OFFLINE_IMAGE_SERVICES='web,jumpgate,web' get_images)
+assert_eq 1 "$(tr ' ' '\n' <<<"$images" | grep -Fxc "offline/jms/jumpgate:$VERSION")"
+[[ "$images" != *'/web:'* ]] || fail 'EE must not pull a second gateway'
+[[ "$(WEB_GATEWAY=nginx get_images)" == *jumpgate* ]] || fail 'stale NGINX setting changed EE images'
+[[ "$(WEB_GATEWAY=nginx get_docker_compose_cmd_line)" == *web.jumpgate.yml* ]] || fail 'stale NGINX selection'
+[[ "$(WEB_ENABLED=0 get_docker_compose_cmd_line)" != *jumpgate* ]] || fail 'disabled Web must not grant Core a socket'
+[[ "$(JUMPGATE_BUNDLED=0 get_docker_compose_cmd_line)" != *jumpgate* ]] || fail 'old package must not request overlay'
+if (WEB_GATEWAY=invalid get_docker_compose_cmd_line) 2>/dev/null; then fail 'invalid explicit gateway'; fi
+
+if docker compose version >/dev/null 2>&1; then
+  gen_safe_config >/dev/null
+  ${cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/compose.json"
+  python3 - "$JS_CONFIG_DIR/compose.json" <<'PY'
+import json, sys
+services = json.load(open(sys.argv[1]))['services']
+web = services['web']
+assert web['image'] == 'offline/jms/jumpgate:v5.3.0-rc.1-ee'
+assert sorted((int(p['published']), p['target']) for p in web['ports']) == [
+    (2222, 2222), (3389, 3389), (5001, 5001), (5525, 5525), (15900, 15900), (19443, 443), (19880, 80)]
+listeners = json.loads(web['environment']['JUMPGATE_STREAMS'])
+for backend in ('koko', 'razor'):
+    assert not services[backend].get('ports')
+    assert services[backend]['environment']['TRUSTED_PROXY_CIDRS'] == '172.30.255.250/32'
+assert len(listeners) == 5
+assert all(v['proxy_protocol'] == 'v1' for v in listeners.values())
+assert listeners['magnus-database']['endpoints'] == ['razor-jumpwaf:5525']
+assert listeners['nec-vnc']['endpoints'] == ['razor-jumpwaf:15900']
+assert web['read_only'] and sorted(web['cap_add']) == ['SETGID', 'SETUID']
+assert all(p['target'] not in ('/etc/nginx/cert', '/var/log/nginx') for p in web['volumes'])
+assert services['core']['environment']['JMS_JUMPGATE_SSO_ORIGIN'] == 'https://gateway.example:19443'
+for name, svc in services.items():
+    destinations = {v['target']: v for v in svc.get('volumes', [])}
+    if name == 'core':
+        assert destinations['/run/jumpwaf-sso']['read_only']
+    if name != 'web':
+        assert not destinations.keys() & {'/run/jumpgate', '/run/jumpgate-bootstrap', '/etc/jumpgate/config'}
+    if name not in ('core', 'web'):
+        assert '/run/jumpwaf-sso' not in destinations
+PY
+  (
+    set_config KOKO_WEB_PROXY_PORT 127.0.0.1:15001
+    set_config KOKO_SSH_PORT 192.0.2.10:22222
+    set_config RAZOR_ENABLED 0
+    cat >"$JS_CONFIG_DIR/jumpgate/streams.json" <<'JSON'
+{"mesh":{"protocol":"udp","published_address":"192.0.2.10:22222","endpoints":["node-a:51820","node-b:51820"]}}
+JSON
+    cmd=$(get_docker_compose_cmd_line)
+    ${cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/split.json"
+    python3 - "$JS_CONFIG_DIR/split.json" <<'PY'
+import json, sys
+services = json.load(open(sys.argv[1]))["services"]
+def publications(service):
+    return {(p.get("host_ip"), int(p["published"]), p["protocol"], p["target"]) for p in services[service].get("ports", [])}
+assert "razor" not in services
+assert publications("koko") == {("127.0.0.1", 15001, "tcp", 5001)}
+assert ("192.0.2.10", 22222, "tcp", 2222) in publications("web")
+assert ("192.0.2.10", 22222, "udp", 22222) in publications("web")
+listeners = json.loads(services["web"]["environment"]["JUMPGATE_STREAMS"])
+assert sorted(listeners) == ["koko-ssh", "mesh"]
+assert listeners["mesh"]["endpoints"] == ["node-a:51820", "node-b:51820"]
+PY
+  )
+  set_config KOKO_SSH_PORT 2222
+  set_config KOKO_WEB_PROXY_PORT 5001
+  remove_config RAZOR_ENABLED
+  printf 'PASS: loopback isolation, host IP retention, disabled services and shared TCP/UDP numbers\n'
+fi
+printf 'PASS: single-gateway EE package keeps ports and separate issuer socket\n'
+
+remove_config JUMPGATE_SSO_ORIGIN
+live_gateway() { echo nginx; }
+docker() {
+  [[ "$1" == inspect && "$4" == jms_web ]] || return 1
+  echo /etc/nginx/cert
+}
+if USE_LB=0 plan_web_gateway upgrade >/dev/null 2>&1; then fail 'missing trust must block before shutdown'; fi
+assert_eq 0 "$(has_config WEB_GATEWAY)" 'preflight modified config'
+check_web_gateway() { [[ -z "$(gateway_incompatibility)" ]]; }
+USE_LB=0 JUMPGATE_TRUSTED_PROXIES=192.0.2.5/32 plan_web_gateway upgrade
+assert_eq jumpgate "$planned_gateway"
+set_config WEB_GATEWAY nginx
+set_config WEB_GATEWAY_MIGRATION_PENDING "$VERSION"
+plan_web_gateway upgrade
+persist_web_gateway
+assert_eq jumpgate "$(get_config WEB_GATEWAY)"
+assert_eq 0 "$(has_config WEB_GATEWAY_MIGRATION_PENDING)"
+check_gateway_health() { return 1; }
+apply_gateway() { echo "$*" >>"$JS_CONFIG_DIR/switches"; }
+if finish_web_gateway 2>/dev/null; then fail 'failed Web health was accepted'; fi
+if manage_web_gateway nginx 2>/dev/null; then fail 'legacy switch is still available'; fi
+assert_eq jumpgate "$(get_config WEB_GATEWAY)"
+[[ ! -e "$JS_CONFIG_DIR/switches" ]] || fail 'failed start changed gateway'
+printf 'PASS: EE refuses incompatible sites and never swaps a failed gateway for NGINX\n'
+
+(
+  set_config CONTAINER_HEALTH_TIMEOUT 0
+  : >"$JS_CONFIG_DIR/switches"
+  check_gateway_health() { return 0; }
+  docker() { [[ "$1" == inspect && "$4" != "$failed" ]] && echo healthy; }
+  timeout() { [[ "$*" == '5 docker exec jms_koko check http://localhost:8083/kael/health/ready' && "$failed" != kael ]]; }
+  for failed in jms_core jms_koko jms_razor kael; do
+    if finish_web_gateway stack >/dev/null 2>&1; then fail "startup ignored $failed"; fi
+    assert_eq jumpgate "$(get_config WEB_GATEWAY)"
+    assert_eq 0 "$(has_config WEB_GATEWAY_MIGRATION_PENDING)"
+    [[ ! -s "$JS_CONFIG_DIR/switches" ]] || fail 'application failure triggered another switch'
+    finish_web_gateway web
+  done
+  KAEL_ENABLED=0 finish_web_gateway stack
+  failed=jms_koko
+  KOKO_ENABLED=0 finish_web_gateway stack
+  failed=jms_razor
+  RAZOR_ENABLED=0 finish_web_gateway stack
+  failed=''
+  finish_web_gateway stack
+)
+printf 'PASS: full EE startup waits for local HTTP upstreams without rolling back a healthy gateway\n'
+
+# Preserve policies separately from the main config, with no credential handoff.
+set_config CURRENT_VERSION v5.3.0-ee
+volume=$(get_config VOLUME_DIR)
+mkdir -p "$volume"/jumpgate/{config,bootstrap}
+printf 'active\n' >"$volume"/jumpgate/config/gateway.toml
+printf 'baseline\n' >"$volume"/jumpgate/config/gateway.toml.installer-defaults
+printf 'do-not-copy\n' >"$volume"/jumpgate/bootstrap/initial-password
+mkdir -p "$JS_CONFIG_DIR/jumpgate"
+printf '{}\n' >"$JS_CONFIG_DIR/jumpgate/streams.json"
+backup_config >/dev/null
+snapshot=$backup_config_file.jumpgate
+file_mode() { python3 -c 'import os,stat,sys;print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode),"o"))' "$1"; }
+assert_eq 700 "$(file_mode "$snapshot")"
+for filename in gateway.toml gateway.toml.installer-defaults; do
+  assert_eq 600 "$(file_mode "$snapshot/$filename")"
+  cmp "$snapshot/$filename" "$volume/jumpgate/config/$filename"
+done
+assert_eq 3 "$(find "$snapshot" -type f | awk 'END {print NR}')"
+assert_eq 600 "$(file_mode "$snapshot/streams.json")"
+cmp "$snapshot/streams.json" "$JS_CONFIG_DIR/jumpgate/streams.json"
+ln -sf ../bootstrap/initial-password "$volume"/jumpgate/config/gateway.toml
+if python3 "$SCRIPT_DIR/jumpgate-prepare.py" --backup "$volume" "$snapshot.bad" 2>/dev/null; then
+  fail "gateway backups must not dereference a symlink"
+fi
+[[ ! -e "$snapshot.bad" ]] || fail "unexpected partial backup"
+printf 'PASS: backup snapshots the active policy and baseline without following links\n'
+
+(
+  unset WEB_GATEWAY
+  export VERSION=v5.3.0-ee USE_XPACK=1 JUMPGATE_BUNDLED=1
+  set_config WEB_GATEWAY jumpgate
+  cert_dir="$TEST_TMP_ROOT/initial-certificate"
+  mkdir -p "$cert_dir"
+  for n in 1 2; do
+    generate_initial_web_certificate "$cert_dir/$n.pem" "$cert_dir/$n.key" 2>/dev/null
+    openssl verify -CAfile "$cert_dir/$n.pem" -verify_hostname localhost "$cert_dir/$n.pem" >/dev/null
+    for address in 127.0.0.1 ::1; do
+      openssl verify -CAfile "$cert_dir/$n.pem" -verify_ip "$address" "$cert_dir/$n.pem" >/dev/null
+    done
+  done
+  if cmp -s "$cert_dir/1.key" "$cert_dir/2.key"; then fail 'reused the initial TLS key'; fi
+)
+printf 'PASS: new EE installations get independent TLS identities for local verification\n'

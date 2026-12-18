@@ -1,0 +1,9 @@
+# Only the ticket issuer. Core never receives the daemon socket or Web credentials.
+services:
+  core:
+    environment:
+      JMS_JUMPGATE_SSO_ORIGIN: ${JUMPGATE_SSO_ORIGIN-${JUMPWAF_SSO_ORIGIN:-}}
+      # The previous Core reads this key when upgraded after the Web container.
+      JMS_JUMPWAF_SSO_ORIGIN: ${JUMPGATE_SSO_ORIGIN-${JUMPWAF_SSO_ORIGIN:-}}
+    volumes:
+      - ${VOLUME_DIR}/${JMS_GATEWAY_DIR:-jumpgate}/sso:/run/jumpwaf-sso:ro

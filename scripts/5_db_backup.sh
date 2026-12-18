@@ -40,9 +40,8 @@ case "${MODE}" in
 esac
 
 function ensure_backup_dir() {
-  if [[ ! -d "${BACKUP_DIR}" ]]; then
-    mkdir -p "${BACKUP_DIR}"
-  fi
+  [[ -n "$VOLUME_DIR" && "$DB_NAME" != */* && "$CURRENT_VERSION" != */* ]] || return 1
+  mkdir -p -m 700 "$BACKUP_DIR"
 }
 
 function prepare_db_env() {
@@ -86,9 +85,11 @@ function backup_main_db_mysql() {
     -P"${DB_PORT}"
     -u"${DB_USER}"
   )
-  for table in "${excluded_tables[@]}"; do
-    dump_cmd+=("--ignore-table=${DB_NAME}.${table}")
-  done
+  if [[ ${#excluded_tables[@]} -gt 0 ]]; then
+    for table in "${excluded_tables[@]}"; do
+      dump_cmd+=("--ignore-table=${DB_NAME}.${table}")
+    done
+  fi
   dump_cmd+=("${DB_NAME}")
 
   if ! docker run --rm \
@@ -144,9 +145,11 @@ function backup_main_db_postgresql() {
     -p "${DB_PORT}"
     -d "${DB_NAME}"
   )
-  for table in "${excluded_tables[@]}"; do
-    dump_cmd+=("--exclude-table-data=${table}")
-  done
+  if [[ ${#excluded_tables[@]} -gt 0 ]]; then
+    for table in "${excluded_tables[@]}"; do
+      dump_cmd+=("--exclude-table-data=${table}")
+    done
+  fi
 
   if ! docker run --rm \
     --env PGPASSWORD="${DB_PASSWORD}" \
@@ -173,6 +176,11 @@ function backup_main_db() {
       ;;
   esac
 
+  # A gzip header alone would make a failed, zero-byte dump look valid.
+  if [[ ! -s "$DB_FILE" ]]; then
+    log_error "$(gettext 'Backup file is empty')!"
+    return 1
+  fi
   if command -v gzip &>/dev/null; then
     if gzip -f "${DB_FILE}"; then
       DB_FILE="${DB_FILE}.gz"
@@ -280,9 +288,36 @@ function backup_audits() {
   return 0
 }
 
+# Scope the private umask to the dump. Docker setup and teardown must retain
+# their normal permissions, including when called by an upgrade.
+function write_backup() (
+  local output="$BACKUP_DIR" stage file target
+  umask 077
+  stage=$(mktemp -d "$output/.database.XXXXXXXX") || return 1
+  trap 'rm -rf -- "$stage"' EXIT
+  BACKUP_DIR=$stage
+  case "$MODE" in
+    full|no_audit)
+      backup_main_db || return 1
+      file=$DB_FILE
+      ;;
+    audit)
+      backup_audits || return 1
+      file=$AUDIT_FILE
+      ;;
+    *) return 1 ;;
+  esac
+  target="$output/${file##*/}"
+  if ! publish_private_backup "$file" "$target"; then
+    log_error "$(gettext 'Backup failed')! $target"
+    return 1
+  fi
+  log_success "$(gettext 'Backup succeeded! The backup file has been saved to'): ${target}"
+)
+
 function main() {
   started_db_env=0
-  ensure_backup_dir
+  ensure_backup_dir || { log_error "$(gettext 'Backup failed')!"; exit 1; }
 
   echo "$(gettext 'Backing up')..."
   if ! prepare_db_env; then
@@ -291,23 +326,10 @@ function main() {
     exit 1
   fi
 
-  case "${MODE}" in
-    full|no_audit)
-      if ! backup_main_db; then
-        cleanup_db_env
-        exit 1
-      fi
-      log_success "$(gettext 'Backup succeeded! The backup file has been saved to'): ${DB_FILE}"
-      ;;
-    audit)
-      if ! backup_audits; then
-        cleanup_db_env
-        exit 1
-      fi
-      log_success "$(gettext 'Backup succeeded! The backup file has been saved to'): ${AUDIT_FILE}"
-      ;;
-  esac
-
+  if ! write_backup; then
+    cleanup_db_env
+    exit 1
+  fi
   cleanup_db_env
 }
 

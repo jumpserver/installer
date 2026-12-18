@@ -24,10 +24,7 @@ function backup_config() {
   volume_dir=$(get_config VOLUME_DIR)
   backup_dir="${volume_dir}/config_backup"
   backup_config_file="${backup_dir}/config.conf-$(date +%F_%T)"
-  if [[ ! -d ${backup_dir} ]]; then
-    mkdir -p "${backup_dir}"
-  fi
-  cp -f "${CONFIG_FILE}" "${backup_config_file}"
+  [[ -n "$volume_dir" ]] && save_private_config "$backup_config_file"
 }
 
 function restart_service() {
@@ -193,18 +190,18 @@ function main() {
         prepare_config
         ;;
     port)
-        backup_config
+        backup_config || exit 1
         set_port
         ;;
     ntp)
         set_ntp
         ;;
     ssl)
-        backup_config
+        backup_config || exit 1
         set_ssl
         ;;
     env)
-        backup_config
+        backup_config || exit 1
         set_env
         ;;
     -h | --help)

@@ -14,20 +14,7 @@ function check_config_file() {
     echo "$(gettext 'If you are upgrading from v1.5.x, please copy the config.txt To') ${CONFIG_FILE}"
     return 3
   fi
-  if [[ -f .env ]]; then
-    if ! ls -l .env | grep "${CONFIG_FILE}" &>/dev/null; then
-      echo ".env $(gettext 'There is a problem with the soft connection, Please update it again')"
-      rm -f .env
-    fi
-  fi
-
-  if [[ ! -f ".env" ]]; then
-    ln -s "${CONFIG_FILE}" .env
-  fi
-
-  if [[ ! -f "./compose/.env" ]]; then
-    ln -s "${CONFIG_FILE}" ./compose/.env
-  fi
+  ensure_config_env_links || return 1
   gen_safe_config >/dev/null
 }
 
@@ -43,6 +30,12 @@ function usage() {
   echo "  upgrade           $(gettext 'Upgrade JumpServer')"
   echo
   echo "Management Commands: "
+  if gateway_bundled; then
+    echo "  gateway status|streams|check|render|apply|console|ctl   Manage the EE gateway"
+  fi
+  if is_enterprise_edition; then
+    echo "  video-worker export DIRECTORY   Prepare an offline worker for a separate node"
+  fi
   echo "  config            $(gettext 'Configuration  Tools')"
   echo "  start [service|--skip-jdmc]   $(gettext 'Start     JumpServer')"
   echo "  stop [service|--skip-jdmc]    $(gettext 'Stop      JumpServer')"
@@ -118,6 +111,9 @@ function start_applications() {
     gen_safe_config >/dev/null || return 1
   fi
   compose_cmd=$(get_docker_compose_cmd_line) || return 1
+  if [[ -z "$service" || "$service" == web ]]; then
+    handoff_gateway_streams "$compose_cmd" || return 1
+  fi
   if [[ -n "$service" ]]; then
     [[ "$service" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || return 2
     if [[ "$operation" == restart ]]; then
@@ -126,11 +122,11 @@ function start_applications() {
     prepare_services_for_start "$service" || return 1
     start_compose_services "$service" "$compose_cmd" "${flags[@]}" "$service" || return 1
   else
-    stop_disabled_video_worker || return 1
     prepare_services_for_start || return 1
     up_application_stack "$compose_cmd" "$operation" "${flags[@]}" || return 1
   fi
-  remove_stopped_openbao_init_container
+  remove_stopped_openbao_init_container || return 1
+  if [[ -z "$service" || "$service" == web ]]; then finish_web_gateway "${service:-stack}" || return 1; fi
 }
 
 function manage_core_processes() {
@@ -146,6 +142,21 @@ function manage_core_processes() {
 }
 
 function start_or_restart_jumpserver() {
+  local gateway_prepared=0
+  case "$target" in
+    ''|ignore_db|koko) check_video_worker_destination || return 1 ;;
+    video-worker) log_error "Video Worker runs on a separate node. Use ./jmsctl.sh video-worker export DIRECTORY."; return 1 ;;
+  esac
+  if [[ ( -z "$target" || "$target" == ignore_db || "$target" == web ) ]] && gateway_enabled; then
+    gateway_lock || return 1
+    get_web_gateway >/dev/null || return 1
+    check_web_gateway || return 1
+    # Prepare files before stop/rm, even on a full stack restart.
+    if [[ "$action" == restart ]]; then
+      prepare_web_gateway || return 1
+      gateway_prepared=1
+    fi
+  fi
   if [[ "$skip_jdmc" == true || ( -n "$target" && "$target" != ignore_db ) ]]; then
     start_applications "$action" "$target"
     return
@@ -157,6 +168,28 @@ function start_or_restart_jumpserver() {
   if is_jdmc_enabled; then manage_jdmc_service start || return 1; fi
   start_applications start || return 1
   ensure_current_installer_link
+}
+
+function down_application_stack() {
+  local compose_cmd=$1 gateway storage enabled
+  local -a applications=()
+  if gateway_enabled; then
+    gateway=$(get_web_gateway) || return 1
+    if [[ "$gateway" == jumpgate ]]; then
+      storage=$(get_db_compose_yml) || return 1
+      enabled=$(get_enabled_services) || return 1
+      if [[ -n "$storage" && " $enabled " == *" core "* ]]; then
+        # Compose down signals unrelated containers together. The Core workers
+        # still use Redis and the database while finishing their work.
+        read -r -a applications <<<"$enabled" || return 1
+        ${compose_cmd} stop "${applications[@]}" || {
+          log_error "Failed to stop application services. Leaving local storage running."
+          return 1
+        }
+      fi
+    fi
+  fi
+  ${compose_cmd} down -v
 }
 
 function run_compose_command() {
@@ -174,7 +207,7 @@ function run_compose_command() {
       elif [[ -n "$target" ]]; then
         ${compose_cmd} stop "$target" && ${compose_cmd} rm -f "$target"
       else
-        ${compose_cmd} down -v
+        down_application_stack "$compose_cmd"
       fi
       ;;
     close)
@@ -203,7 +236,7 @@ function run_compose_command() {
       fi
       ;;
     reconfig)
-      ${compose_cmd} down -v || return 1
+      down_application_stack "$compose_cmd" || return 1
       bash "${SCRIPT_DIR}/1_config_jumpserver.sh"
       ;;
     pull)
@@ -232,40 +265,6 @@ function check_update() {
   else
     exit 1
   fi
-}
-
-function video-worker() {
-  local EXE
-  EXE=$(get_video_worker_cmd_line)
-  if [[ ! "${EXE}" ]]; then
-    log_error "video-worker is only available in the enterprise edition"
-    return 1
-  fi
-  if [[ "${target}" == start || "${target}" == restart ]]; then
-    postgresql_upgrade_start_guard || return 1
-  fi
-  case "${target}" in
-    start)
-      if ! video_worker_can_start; then
-        log_error "video-worker is disabled by VIDEO_WORKER_ENABLED=0"
-        return 1
-      fi
-      prepare_services_for_start video-worker && ${EXE} up -d
-      ;;
-    stop) ${EXE} down -v ;;
-    restart)
-      if ! video_worker_can_start; then
-        log_error "video-worker is disabled by VIDEO_WORKER_ENABLED=0"
-        return 1
-      fi
-      ${EXE} down -v && prepare_services_for_start video-worker && ${EXE} up -d
-      ;;
-    status) ${EXE} ps ;;
-    *)
-      log_error "Usage: ./jmsctl.sh video-worker {start|stop|restart|status}"
-      return 2
-      ;;
-  esac
 }
 
 function check_os() {
@@ -301,6 +300,7 @@ function check_ha_handoff() {
   state=$(get_current_jdmc_data_dir) || return 1
   case "$action" in
     status|tail|help|h|-h|--help|version|show_services|check_update) return 0 ;;
+    gateway) if [[ "${target:-status}" == status || "$target" == streams ]]; then return 0; fi ;;
   esac
   can_manage_existing_jdmc || [[ -d "$state/ha-state" ]] || return 0
   reserve_jdmc_writers || return 1
@@ -375,7 +375,7 @@ function main() {
         retire_merged_services stop celery || return 1
         [[ -f "$CONFIG_FILE" ]] || return 0
         ;;
-      chen|kael|lion|magnus|nec) retire_merged_services stop "$target"; return ;;
+      chen|kael|lion|magnus|nec|video-worker) retire_merged_services stop "$target"; return ;;
       core|koko|razor) retire_merged_services stop "$target" || return 1 ;;
       ''|ignore_db) retire_merged_services stop || return 1 ;;
     esac
@@ -411,9 +411,10 @@ function main() {
   fi
 
   case "$action" in
+    gateway) manage_web_gateway "${@:2}" ;;
     start|restart) start_or_restart_jumpserver ;;
     stop|down|close|pull|status|tail|raw|cmd|reconfig) run_compose_command "$@" ;;
-    video-worker) video-worker ;;
+    video-worker) export_video_worker "${@:2}" ;;
 
     backup|backup_db|backup_no_audit|backup_audit|restore_db)
       postgresql_upgrade_start_guard || return 1

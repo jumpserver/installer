@@ -143,7 +143,7 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `restore_db [檔案]` | 從備份檔案還原資料庫 |
 | `tail [服務]` | 查看全部服務或單一服務的日誌 |
 | `raw <compose 參數...>` | 直接執行安裝器產生的 `docker compose` 命令 |
-| `video-worker <start\|stop\|restart\|status>` | 管理企業版 video-worker |
+| `video-worker export DIRECTORY` | 匯出[企業版錄影處理節點](../docs/zh-hant/jdmc.md#video-worker)離線部署目錄 |
 | `uninstall` | 移除容器和網路，並可選清理檔案、鏡像和 Docker 程式；破壞性步驟會先確認 |
 | `version` | 顯示目前安裝版本 |
 
@@ -249,6 +249,8 @@ sudo ./jmsctl.sh load_image
 ```
 
 `install` 和 `upgrade` 會自動辨識鏡像包，`load_image` 可明確載入。檔案配置、鏡像清單與倉庫前綴設定見[離線安裝](../docs/zh-hant/offline-installation.md)。
+
+社群版繼續使用 NGINX。企業版啟用 JumpGate、透過 JumpServer 登入控制檯、健康檢查和回復的步驟見[企業版 Web 閘道器](../docs/zh-hant/web-gateway.md)。
 
 ## 企業版 JDMC
 

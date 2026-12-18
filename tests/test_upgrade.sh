@@ -122,6 +122,31 @@ assert_eq 'example.com,*.example.org,localhost,127.0.0.1' "$(get_config WEB_PROX
 printf 'PASS: upgrade adds and preserves Koko Web Proxy configuration\n'
 
 (
+  # Run the same config migration as a real upgrade, with Docker stubbed above.
+  export JS_CONFIG_DIR="$test_dir/tls"
+  mkdir -p "$JS_CONFIG_DIR"
+  cp "$CONFIG_FILE" "$JS_CONFIG_DIR/config.txt"
+  CONFIG_FILE="$JS_CONFIG_DIR/config.txt"
+  export VERSION=v5.3.0-ee JUMPGATE_BUNDLED=1 USE_XPACK=1
+  unset VERIFY_EXTERNAL_SSL
+  remove_config VERIFY_EXTERNAL_SSL
+  upgrade_config
+  assert_eq '0' "$(has_config VERIFY_EXTERNAL_SSL)" 'EE must inherit Core external TLS verification'
+  for value in true false; do
+    set_config VERIFY_EXTERNAL_SSL "$value"
+    upgrade_config
+    assert_eq "$value" "$(get_config VERIFY_EXTERNAL_SSL)" 'preserve an explicit verification policy'
+  done
+  VERSION=v5.3.0-ce
+  USE_XPACK=0
+  JUMPGATE_BUNDLED=0
+  remove_config VERIFY_EXTERNAL_SSL
+  upgrade_config
+  assert_eq 'false' "$(get_config VERIFY_EXTERNAL_SSL)" 'legacy upgrade behavior must remain unchanged'
+)
+printf 'PASS: EE gateway upgrades retain the external TLS verification policy\n'
+
+(
   docker_calls="${test_dir}/obsolete-docker-calls"
   mock_container_names=$'jms_lion\njms_facelive\njms_panda\njms_xrdp\njms_lion_backup\njms_core\njms_postgresql'
   fail_action=''
@@ -168,12 +193,12 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
 
 (
   calls="${test_dir}/bundled-container-calls"
-  declare -A legacy_ids=([celery]=old-celery [chen]=old-chen [kael]=old-kael [lion]=old-lion [magnus]=old-magnus [nec]=old-nec)
+  declare -A legacy_ids=([celery]=old-celery [chen]=old-chen [kael]=old-kael [lion]=old-lion [magnus]=old-magnus [nec]=old-nec [video-worker]=old-video-worker)
   fail_action=''
   docker() {
     case "$1" in
       ps)
-        for service in celery chen kael lion magnus nec; do
+        for service in celery chen kael lion magnus nec video-worker; do
           if [[ "$*" == "ps -aq --filter name=^/jms_${service}$ --filter label=com.docker.compose.project=jms --filter label=com.docker.compose.service=${service}" ]]; then
             echo "${legacy_ids[${service}]:-}"
             return 0
@@ -194,7 +219,7 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
   core_stop=$'update --restart=no old-celery\nstop old-celery'
   koko_stop=$'update --restart=no old-chen\nstop old-chen\nupdate --restart=no old-kael\nstop old-kael\nupdate --restart=no old-lion\nstop old-lion'
   razor_stop=$'update --restart=no old-magnus\nstop old-magnus\nupdate --restart=no old-nec\nstop old-nec'
-  expected="${core_stop}"$'\n'"${koko_stop}"$'\n'"${razor_stop}"
+  expected="${core_stop}"$'\n'"${koko_stop}"$'\n'"${razor_stop}"$'\nupdate --restart=no old-video-worker\nstop old-video-worker'
   : >"${calls}"
   retire_merged_services stop core
   assert_eq "${core_stop}" "$(cat "${calls}")" 'a Core cutover must stop only the old Celery container'
@@ -219,7 +244,7 @@ printf 'PASS: upgrade cleans obsolete containers and preserves enabled XRDP\n'
   fail_action=''
   : >"${calls}"
   retire_merged_services remove
-  assert_eq $'rm old-kael\nrm old-lion\nrm old-magnus\nrm old-nec' "$(cat "${calls}")" 'retry must remove only the remaining containers without removing volumes'
+  assert_eq $'rm old-kael\nrm old-lion\nrm old-magnus\nrm old-nec\nrm old-video-worker' "$(cat "${calls}")" 'retry must remove only the remaining containers without removing volumes'
   : >"${calls}"
   retire_merged_services stop
   retire_merged_services remove

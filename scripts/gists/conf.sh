@@ -38,6 +38,23 @@ function get_config_or_env() {
   local value=''
   local default=${2-''}
 
+  if [[ "$key" =~ ^JUMPGATE_[A-Z0-9_]+$ ]]; then
+    # Canonical names win even when deliberately empty, including proxy trust.
+    local present
+    eval "present=\${${key}+set}"
+    if [[ "$present" == set ]]; then
+      eval "value=\${${key}}"
+      printf '%s\n' "${value:-$default}"
+      return
+    fi
+    if [[ ! -f "$CONFIG_FILE" ]] || ! grep -Eq "^[[:space:]]*${key}=" "$CONFIG_FILE"; then
+      key=JUMPWAF_${key#JUMPGATE_}
+    else
+      get_config "$key" "$default"
+      return
+    fi
+  fi
+
   # Bash supports ${!key}, but zsh reports "bad substitution" when this
   # helper is called from an interactive shell. The installer only passes
   # configuration variable names here, so use a validated, portable indirect
@@ -69,38 +86,45 @@ function is_config_excluded() {
   return 1
 }
 
-function gen_safe_config() {
-  local base_config_file=${CONFIG_FILE}
-  local output_file=${CONFIG_SAFE_FILE}
-  local tmp_file="${output_file}.tmp.$$"
-  local excluded
+function gen_safe_config() (
+  local base_config_file=$CONFIG_FILE output_file=$CONFIG_SAFE_FILE
+  local tmp_file excluded enterprise
+  local -a filters=()
+  umask 077
+  mkdir -p "$CONFIG_DIR" || return 1
+  if [[ -L "$output_file" || ( -e "$output_file" && ! -f "$output_file" ) ]]; then
+    printf 'Refusing to replace non-regular service config: %s\n' "$output_file" >&2
+    return 1
+  fi
+  tmp_file=$(mktemp "$output_file.tmp.XXXXXXXX") || return 1
+  trap 'rm -f -- "$tmp_file"' EXIT
 
-  mkdir -p "${CONFIG_DIR}"
-  if [[ -f "${base_config_file}" ]]; then
-    cp "${base_config_file}" "${tmp_file}"
-    for excluded in ${CONFIG_SAFE_EXCLUDES}; do
-      sed_in_place "/^[[:space:]]*${excluded}=/d" "${tmp_file}"
+  if [[ -f "$base_config_file" ]]; then
+    for excluded in $CONFIG_SAFE_EXCLUDES; do
+      filters+=(-e "/^[[:space:]]*$excluded=/d")
     done
-    if [[ "$(get_config_or_env USE_XPACK)" != "1" ]]; then
-      # CE cannot run the local worker. Do not let a stale EE setting make KoKo
-      # submit recordings to a worker when the installation is switched to CE.
-      sed_in_place '/^[[:space:]]*ENABLE_VIDEO_WORKER=/d' "${tmp_file}"
-      printf '%s\n' 'ENABLE_VIDEO_WORKER=false' >>"${tmp_file}"
+    enterprise=$(get_config_or_env USE_XPACK) || return 1
+    if [[ "${VERSION:-}" == *-ce ]]; then enterprise=0; fi
+    if [[ "$enterprise" != 1 ]]; then
+      # Never route recordings to a local EE worker after switching to CE.
+      filters+=(-e '/^[[:space:]]*ENABLE_VIDEO_WORKER=/d')
     fi
-  else
-    : >"${tmp_file}"
+    sed "${filters[@]}" "$base_config_file" >"$tmp_file" || { rm -f -- "$tmp_file"; return 1; }
+    if [[ "$enterprise" != 1 ]]; then
+      printf '%s\n' 'ENABLE_VIDEO_WORKER=false' >>"$tmp_file" || { rm -f -- "$tmp_file"; return 1; }
+    fi
   fi
 
-  if [[ -f "${output_file}" ]] && cmp -s "${tmp_file}" "${output_file}"; then
-    rm -f "${tmp_file}"
-    echo "${output_file}"
-    return
+  if [[ -f "$output_file" ]] && cmp -s "$tmp_file" "$output_file"; then
+    # Bash's bare return inside the upgrade EXIT trap can inherit the failed
+    # upgrade's status, even though the previous configuration is intact.
+    rm -f -- "$tmp_file" || return 1
+    echo "$output_file"
+    return 0
   fi
-
-  mv -f "${tmp_file}" "${output_file}"
-  chmod 600 "${output_file}" 2>/dev/null || true
-  echo "${output_file}"
-}
+  mv -f "$tmp_file" "$output_file" || { rm -f -- "$tmp_file"; return 1; }
+  echo "$output_file"
+)
 
 function sed_in_place() {
   # macOS requires a backup extension for sed -i, even if empty
@@ -202,6 +226,50 @@ JMSCTL
 )
 
 
+function generate_initial_web_certificate() {
+  local cert=$1 key=$2
+  local -a args=(req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 -keyout "$key" -out "$cert" -subj /CN=localhost)
+  if [[ "${JUMPGATE_BUNDLED:-0}" == 1 ]] && gateway_bundled; then
+    # Use a static extension section, including on hosts without openssl req -addext.
+    openssl "${args[@]}" -config /dev/stdin -extensions server <<'OPENSSL'
+[req]
+distinguished_name = dn
+[dn]
+[server]
+subjectAltName = DNS:localhost,IP:127.0.0.1,IP:::1
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+OPENSSL
+  else
+    openssl "${args[@]}"
+  fi
+}
+
+# Compose reads both the working directory and the project directory. Keep
+# both links on the selected config even when an installer directory is reused
+# for a restore or the old config no longer exists.
+function ensure_config_env_links() {
+  local config="$CONFIG_FILE" link
+  local -a links=("$PROJECT_DIR/.env" "$PROJECT_DIR/compose/.env")
+  if [[ "$config" != /* ]]; then config="$PROJECT_DIR/$config"; fi
+  [[ -f "$config" ]] || { log_error "Configuration file not found: $config"; return 1; }
+  for link in "${links[@]}"; do
+    if [[ -e "$link" && ! -L "$link" ]]; then
+      log_error "Refusing to replace $link. Back it up and move it aside before retrying."
+      return 1
+    fi
+  done
+  for link in "${links[@]}"; do
+    if [[ -L "$link" && "$(readlink "$link")" != "$config" ]]; then
+      unlink "$link" || return 1
+    fi
+    if [[ ! -L "$link" ]]; then
+      ln -s -- "$config" "$link" || return 1
+    fi
+    [[ "$link" -ef "$config" ]] || { log_error "Unexpected Compose configuration: $link"; return 1; }
+  done
+}
+
 function prepare_config() {
   local database_config database_config_name
   cd "${PROJECT_DIR}" || exit 1
@@ -218,12 +286,7 @@ function prepare_config() {
   else
     echo_check "${CONFIG_FILE}"
   fi
-  if [[ ! -f ".env" ]]; then
-    ln -s "${CONFIG_FILE}" .env
-  fi
-  if [[ ! -f "./compose/.env" ]]; then
-    ln -s "${CONFIG_FILE}" ./compose/.env
-  fi
+  ensure_config_env_links || return 1
 
   # Docker may have created a directory for a missing bind-mounted file.
   # Replace only an empty placeholder; keep anything else for inspection.
@@ -267,10 +330,7 @@ function prepare_config() {
       log_error "$(gettext 'OpenSSL is required to generate the initial Nginx certificate')"
       exit 1
     fi
-    if ! openssl_output=$(openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 \
-      -keyout "${nginx_key_file}" \
-      -out "${nginx_cert_file}" \
-      -subj "/CN=localhost" 2>&1); then
+    if ! openssl_output=$(generate_initial_web_certificate "${nginx_cert_file}" "${nginx_key_file}" 2>&1); then
       log_error "${openssl_output}"
       exit 1
     fi
@@ -304,15 +364,38 @@ function prepare_config() {
   gen_safe_config >/dev/null
 }
 
+# Publish only a complete, owner-readable file. Keep any prior backup (or
+# symlink) intact when two backup requests use the same timestamp.
+function publish_private_backup() {
+  local source=$1 target=$2
+  [[ -s "$source" && ! -e "$target" && ! -L "$target" ]] || return 1
+  chmod 600 "$source" && mv -n "$source" "$target" && [[ ! -e "$source" && -f "$target" ]]
+}
+
+function save_private_config() (
+  local target=$1 tmp
+  umask 077
+  mkdir -p -m 700 "${target%/*}" || return 1
+  tmp=$(mktemp "${target%/*}/.config.XXXXXXXX") || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  cat "$CONFIG_FILE" >"$tmp" && publish_private_backup "$tmp" "$target"
+)
+
 function backup_config() {
   local volume_dir backup_dir current_version
   volume_dir=$(get_config VOLUME_DIR)
   [[ -n "${volume_dir}" ]] || return 1
   backup_dir="${volume_dir}/db_backup"
   current_version=$(get_config CURRENT_VERSION)
+  [[ "$current_version" != */* ]] || return 1
   # Upgrade rollback needs the path after this function returns.
   backup_config_file="${backup_dir}/config-${current_version}-$(date +%F_%T).conf"
-  mkdir -p "${backup_dir}" || return 1
-  (umask 077 && cp "${CONFIG_FILE}" "${backup_config_file}") || return 1
+  save_private_config "$backup_config_file" || return 1
+  if [[ "${JUMPGATE_BUNDLED:-0}" == 1 ]] && gateway_bundled; then
+    python3 "$SCRIPT_DIR/jumpgate-prepare.py" --backup "$volume_dir" "$backup_config_file.jumpgate" "$CONFIG_DIR" || {
+      log_error "Unable to back up the existing gateway policy"
+      return 1
+    }
+  fi
   echo "$(gettext 'Back up to') ${backup_config_file}"
 }

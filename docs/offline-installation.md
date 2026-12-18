@@ -42,3 +42,5 @@ Infrastructure images such as Redis, databases, and OpenBao keep their own regis
 `IMAGE_PULL_SCOPE` defaults to `jumpserver`. When set to `all`, infrastructure images are also pulled from `IMAGE_PULL_PREFIX`, then restored to their canonical runtime names.
 
 `DOCKER_IMAGE_MIRROR=1` is a legacy option that enables the `https://download.jumpserver.org` mirror. `IMAGE_PULL_PREFIX` takes precedence when set.
+
+Enterprise offline media contain a single Web gateway. Review [release recovery](web-gateway.md) and [Video Worker deployment on a separate host](jdmc.md#video-worker) before upgrading.

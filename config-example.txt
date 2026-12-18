@@ -132,6 +132,28 @@ REDIS_PASSWORD=
 #
 HTTP_PORT=80
 
+# Enterprise packages with a bundled gateway use JumpGate. Community packages keep NGINX.
+# Upgrade in a separate directory. Recovery uses the previous release.
+# Enable the enterprise console for a single HTTPS origin, without a trailing slash.
+# Requires Core and Web on this node, a valid HTTPS certificate and rbac.view_jdmc.
+# JUMPGATE_SSO_ORIGIN=https://jumpserver.example.com
+# With USE_LB=0, identify trusted load balancers before switching to JumpGate.
+# JUMPGATE_TRUSTED_PROXIES=192.0.2.10/32,192.0.2.11/32
+# EE automatically publishes enabled public application TCP ports on JumpGate.
+# Keep this dedicated private /29 clear of existing networks and host routes.
+# JUMPGATE_STREAM_SUBNET=172.30.255.248/29
+# Set both lines ONLY when these listeners receive PROXY v1/v2 from an LB.
+# JUMPGATE_TCP_PROXY_STREAMS=koko-ssh,koko-web-proxy,razor-rdp,magnus-database,nec-vnc
+# JUMPGATE_TCP_TRUSTED_PROXIES=192.0.2.10/32,192.0.2.11/32
+# Extra TCP or UDP services are opt-in via jumpgate/streams.json beside config.txt.
+# JUMPGATE_CONSOLE_PORT=39090
+# BROTLI=off
+# JUMPGATE_LOG_MAX_SIZE_MIB=100
+# JUMPGATE_LOG_ROTATE_SECONDS=86400
+# JUMPGATE_LOG_RETENTION_DAYS=14
+# JUMPGATE_LOG_MAX_TOTAL_MIB=10240
+# JUMPGATE_LOG_MAX_TOTAL_FILES=1024
+
 ################################# HTTPS Configuration #################################
 # Refer to https://docs.jumpserver.org/zh/v3/installation/proxy/ for configuration
 #
@@ -169,7 +191,6 @@ DOMAINS=
 # CORE_ENABLED=0
 # KOKO_ENABLED=0
 # WEB_ENABLED=0
-# VIDEO_WORKER_ENABLED=0
 
 # The Chen workbench follows KOKO_ENABLED. Set KAEL_ENABLED=0 to disable
 # the bundled Kael process and its Web route.
@@ -196,14 +217,13 @@ CORE_PRIVILEGED=false
 # ANSIBLE_EXECUTOR_CPUS=2
 # ANSIBLE_EXECUTOR_PIDS=1024
 
-# VIDEO_WORKER_ENABLED only controls the local container. To send recordings
-# from KoKo to a worker, set ENABLE_VIDEO_WORKER=true. For the local container,
-# VIDEO_WORKER_HOST defaults to the Compose service URL below. For a separately
-# deployed worker, set VIDEO_WORKER_ENABLED=0 and use its reachable URL instead.
-# The installer enables this only with USE_XPACK=1. With USE_XPACK=0, KoKo
-# submission is forced off. USE_XPACK selects deployment mode, not licensing.
+# The EE offline package carries Video Worker for a separate private host.
+# Export it with ./jmsctl.sh video-worker export /opt/video-worker-node
+# After registration, enable KoKo delivery to the reachable worker address.
+# Drain outstanding tasks before retiring an old local container.
+# Community deployments always disable video submission.
 # ENABLE_VIDEO_WORKER=true
-# VIDEO_WORKER_HOST=http://video-worker:9000
+# VIDEO_WORKER_HOST=http://192.168.10.20:9000
 
 # Enterprise nodes run jdmc.service on the host. Core authenticates over HTTPS.
 # JDMC_WEB_ADDR=0.0.0.0:9898

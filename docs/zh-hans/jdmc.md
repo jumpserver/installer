@@ -23,20 +23,29 @@ JDMC 数据位于 `VOLUME_DIR` 同级的 `jdmc` 目录。已有单机容器版�
 组件的目录、权限和密钥初始化统一由安装器负责：
 
 ```bash
-./jmsctl.sh prepare ansible-executor video-worker
-./jmsctl.sh prepare --containers jms_ansible_executor jms_video-worker
+./jmsctl.sh prepare ansible-executor
+./jmsctl.sh prepare --containers jms_ansible_executor
 ```
 
 不指定服务时准备所有已启用服务。`--containers` 必须指定已停止的容器，按容器实际使用的镜像和运行用户准备，适用于 JDMC 主备及组件补丁后的启动。此命令不启动或重建业务容器，不改写配置或执行数据库操作。
 
 ## Video Worker
 
-video-worker 的 Compose service、容器名和配置键统一使用该名称。设置 `VIDEO_WORKER_ENABLED=0` 可禁用本地容器，但不会关闭 KoKo 的录像转码提交；还需要同时设置 `ENABLE_VIDEO_WORKER=true`，KoKo 才会提交录像。容器内默认地址为 `VIDEO_WORKER_HOST=http://video-worker:9000`。
+企业版采用与 Panda 相同的分发方式。主机把校验过的镜像存放在 `$VOLUME_DIR/core/data/video-worker/`，不导入 Docker，也不启动 worker。社区版不打包此镜像，强制关闭 KoKo 投递。
 
-如果 worker 独立部署，设置 `VIDEO_WORKER_ENABLED=0`、`ENABLE_VIDEO_WORKER=true`，并将 `VIDEO_WORKER_HOST` 设置为 KoKo 容器可访问的外部地址。安装器仅在 `USE_XPACK=1` 时启用此功能；`USE_XPACK=0` 时会强制关闭 KoKo 的 worker 投递。`USE_XPACK` 是组件部署模式，不代表许可证校验。旧版本的 `VIDEO_ENABLED`、`VIDEO_ENABLE` 以及 `${VOLUME_DIR}/video` 数据目录会在升级时迁移。
+如果旧站点已启用录像投递，先排空旧队列。从**新版**安装目录执行以下命令，使用尚不存在的绝对路径。导出内容不包含 Core 的密钥或旧队列。
 
-单独管理 worker：
-
-```bash
-./jmsctl.sh video-worker {start|stop|restart|status}
+```sh
+./jmsctl.sh video-worker export /opt/video-worker-node
 ```
+
+把目录复制到同架构的独立 Linux 节点，准备 Docker Engine 和支持 `--wait` 的 Compose v2，按目录内的 `README.md` 操作。运行 `./workerctl.sh init`，在权限为 0600 的 `worker.env` 中填写唯一名称、可达的 Core 地址、私网 IPv4 和首次注册令牌。执行 `./workerctl.sh install`，确认心跳后清空令牌并执行 `./workerctl.sh restart`。仅允许经授权的 KoKo 或 Lion 访问 TCP 9000。
+
+升级主机前在 `config.txt` 设置以下两项，地址换成 KoKo 能访问的实际地址。
+
+```ini
+ENABLE_VIDEO_WORKER=true
+VIDEO_WORKER_HOST=http://192.168.10.20:9000
+```
+
+默认不投递。开启后地址为空或仍指向旧容器时，预检会在停服前中止。原 `VIDEO_WORKER_ENABLED` 已停用。升级保留旧 `$VOLUME_DIR/video-worker/data` 目录。如需迁移数据和注册身份，先停止旧实例。工作节点的持久化目录为 `/srv/jumpserver-video-worker/data`，属主和属组均为 10001。确认注册和回放正常后再处理备份。使用 JDMC 从旧版内置 worker 升级时，需使用能识别新版服务清单的升级包。

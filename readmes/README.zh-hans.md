@@ -143,7 +143,7 @@ Docker 网络 `DOCKER_SUBNET`（默认 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `restore_db [文件]` | 从备份文件恢复数据库 |
 | `tail [服务]` | 查看全部服务或单个服务的日志 |
 | `raw <compose 参数...>` | 直接执行安装器生成的 `docker compose` 命令 |
-| `video-worker <start\|stop\|restart\|status>` | 管理企业版 video-worker |
+| `video-worker export DIRECTORY` | 导出[企业版录像处理节点](../docs/zh-hans/jdmc.md#video-worker)离线部署目录 |
 | `uninstall` | 移除容器和网络，并可选清理文件、镜像和 Docker 程序；破坏性步骤会先确认 |
 | `version` | 显示当前安装版本 |
 
@@ -249,6 +249,8 @@ sudo ./jmsctl.sh load_image
 ```
 
 `install` 和 `upgrade` 会自动识别镜像包，`load_image` 可显式加载。文件布局、镜像清单与仓库前缀设置见[离线安装](../docs/zh-hans/offline-installation.md)。
+
+社区版继续使用 NGINX。企业版启用 JumpGate、通过 JumpServer 登录控制台、健康检查和回退的步骤见[企业版 Web 网关](../docs/zh-hans/web-gateway.md)。
 
 ## 企业版 JDMC
 

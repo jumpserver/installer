@@ -1,0 +1,34 @@
+services:
+  video-worker:
+    image: ${WORKER_IMAGE:?missing offline image}
+    pull_policy: never
+    user: "10001:10001"
+    restart: unless-stopped
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    stop_grace_period: 2m
+    ulimits:
+      core: 0
+    environment:
+      NAME: ${NAME:?missing name}
+      CORE_HOST: ${CORE_HOST:?missing Core URL}
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:-}
+      VIDEO_WORKER_NO_AUTH: "false"
+      VIDEO_WORKER_ADMIN_ENABLED: "false"
+      VIDEO_WORKER_TASK_MODE: ${VIDEO_WORKER_TASK_MODE:-full}
+      VIDEO_WORKER_DATA_DIR: /opt/video-worker/data
+    ports:
+      - "${VIDEO_WORKER_BIND_IP:?set private address}:9000:9000"
+    volumes:
+      - type: bind
+        source: /srv/jumpserver-video-worker/data
+        target: /opt/video-worker/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/video-worker/health/"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5m
+      retries: 3
