@@ -76,6 +76,7 @@ function post_install() {
 }
 
 function main() {
+  local planned_gateway=
   if can_manage_existing_jdmc; then check_jdmc_ha_transition || exit 1; fi
   check_jdmc_deployment || exit 1
   echo_logo
@@ -92,9 +93,14 @@ function main() {
     exit 1
   fi
 
+  check_video_worker_destination || exit 1
   echo_green "\n>>> $(gettext 'Loading Docker Image')"
   if ! ALLOW_MISSING_DB_IMAGE=1 bash "${BASE_DIR}/3_load_images.sh"; then
     exit 1
+  fi
+
+  if [[ "${JUMPGATE_BUNDLED:-0}" == 1 ]]; then
+    gateway_lock && plan_web_gateway install && persist_web_gateway || exit 1
   fi
 
   # Start JDMC before Django reads the EE license during database setup.

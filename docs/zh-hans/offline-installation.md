@@ -42,3 +42,5 @@ Redis、数据库和 OpenBao 等基础镜像保留自己的 registry 和 namespa
 `IMAGE_PULL_SCOPE` 默认为 `jumpserver`。设置为 `all` 时，基础镜像也从 `IMAGE_PULL_PREFIX` 拉取，但拉取后仍恢复成各自的固定运行名称。
 
 `DOCKER_IMAGE_MIRROR=1` 是启用 `https://download.jumpserver.org` 镜像的旧选项。设置 `IMAGE_PULL_PREFIX` 时优先使用它。
+
+企业版离线包只提供一个 Web 网关。升级前请确认[整版恢复流程](web-gateway.md)和[录像工作节点独立部署步骤](jdmc.md#video-worker)。

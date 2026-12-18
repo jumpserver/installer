@@ -1,7 +1,7 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postgresql-upgrade-standalone.sh"
 
 common_services=(core ansible-executor koko web)
-xpack_services=(razor xrdp video-worker)
+xpack_services=(razor xrdp)
 
 
 function get_enabled_services() {
@@ -244,6 +244,7 @@ function get_docker_compose_services() {
 }
 
 function get_docker_compose_cmd_line() {
+  local gateway=nginx stream_overlay
   postgresql_upgrade_start_guard || return 1
   ignore_db=${1-}
   use_ipv6=$(get_config USE_IPV6)
@@ -262,6 +263,15 @@ function get_docker_compose_cmd_line() {
     executor_tag=$(get_ansible_executor_tag) || return 1
     cmd+=" ANSIBLE_EXECUTOR_TAG=${executor_tag}"
   fi
+  if [[ " ${services} " == *" web "* ]]; then
+    gateway=$(get_web_gateway) || return 1
+    if [[ "$gateway" == jumpgate ]]; then
+      local gateway_dir
+      gateway_dir=$(gateway_data_name) || return 1
+      [[ "$gateway_dir" == jumpgate || "$gateway_dir" == jumpwaf ]] || return 1
+      cmd+=" JMS_GATEWAY_DIR=$gateway_dir"
+    fi
+  fi
   cmd+=" docker compose"
   if [[ "${use_ipv6}" != "1" ]]; then
     cmd+=" -f compose/network.yml"
@@ -269,8 +279,15 @@ function get_docker_compose_cmd_line() {
     cmd+=" -f compose/network-v6.yml"
   fi
   for service in ${services}; do
-    cmd+=" -f compose/${service}.yml"
+    if [[ "$service" == web && "$gateway" == jumpgate ]]; then
+      cmd+=" -f compose/web.jumpgate.yml"
+    else
+      cmd+=" -f compose/${service}.yml"
+    fi
   done
+  if [[ "$gateway" == jumpgate && " ${services} " == *" core "* && -n "$(get_config_or_env JUMPGATE_SSO_ORIGIN)" ]]; then
+    cmd+=" -f compose/core.jumpgate.yml"
+  fi
   if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
     if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/jdmc.yml"; fi
   fi
@@ -284,7 +301,11 @@ function get_docker_compose_cmd_line() {
 
   if [[ " ${services} " == *" web "* ]]; then
     if [[ -n "${https_port}" && "${https_port}" != "0" ]]; then
-      cmd+=" -f compose/web.https.yml"
+      if [[ "$gateway" == jumpgate ]]; then
+        cmd+=" -f compose/web.jumpgate.https.yml"
+      else
+        cmd+=" -f compose/web.https.yml"
+      fi
     fi
     if [[ -n "${http_port}" && "${http_port}" != "0" ]]; then
       cmd+=" -f compose/web.http.yml"
@@ -292,31 +313,19 @@ function get_docker_compose_cmd_line() {
   fi
 
   if [[ "${cap_addon}" == "1" ]]; then
-    cmd+=" -f compose/cap_addon.yml"
+    if [[ "$gateway" == jumpgate ]]; then
+      if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/cap_addon.core.yml"; fi
+    else
+      cmd+=" -f compose/cap_addon.yml"
+    fi
   fi
 
+  if [[ "$gateway" == jumpgate ]]; then
+    stream_overlay=$(gateway_stream_plan) || return 1
+    [[ -n "$stream_overlay" && "$stream_overlay" != *[[:space:]]* ]] || return 1
+    cmd+=" -f $stream_overlay"
+  fi
   echo "${cmd}"
-}
-
-function get_video_worker_cmd_line() {
-  use_xpack=$(get_config_or_env USE_XPACK)
-  if [[ "${use_xpack}" != "1" ]]; then
-    return
-  fi
-  use_ipv6=$(get_config USE_IPV6)
-  cmd="docker compose"
-  if [[ "${use_ipv6}" != "1" ]]; then
-    cmd+=" -f compose/network.yml"
-  else
-    cmd+=" -f compose/network-v6.yml"
-  fi
-  cmd+=" -f compose/video-worker.yml"
-  echo "${cmd}"
-}
-
-function video_worker_can_start() {
-  [[ "$(get_config_or_env USE_XPACK)" == "1" && \
-     "$(get_config_or_env VIDEO_WORKER_ENABLED)" != "0" ]]
 }
 
 function retire_merged_services() {
@@ -326,8 +335,8 @@ function retire_merged_services() {
     core) services=(celery) ;;
     koko) services=(chen kael lion) ;;
     razor) services=(magnus nec) ;;
-    '') services=(celery chen kael lion magnus nec) ;;
-    celery|chen|kael|lion|magnus|nec) services=("${target}") ;;
+    '') services=(celery chen kael lion magnus nec video-worker) ;;
+    celery|chen|kael|lion|magnus|nec|video-worker) services=("${target}") ;;
     *) return 1 ;;
   esac
   for service in "${services[@]}"; do
@@ -349,21 +358,6 @@ function retire_merged_services() {
       *) return 1 ;;
     esac
   done
-}
-
-function stop_disabled_video_worker() {
-  local container_id
-  video_worker_can_start && return 0
-
-  # Compose does not remove services omitted from a later `up -d`. Remove only
-  # this installer's old video-worker container; keep its bind-mounted data.
-  container_id=$(docker ps -a -q \
-    --filter 'name=^/jms_video-worker$' \
-    --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-jms}" \
-    --filter 'label=com.docker.compose.service=video-worker') || return 1
-  if [[ -n "${container_id}" ]]; then
-    docker container rm -f "${container_id}" >/dev/null || return 1
-  fi
 }
 
 function prepare_services_for_start() {
@@ -395,13 +389,18 @@ function prepare_services_for_start() {
       }
     fi
     case "${service#jms_}" in
+      web)
+        # JDMC can prepare stopped pre-upgrade containers by immutable image ID.
+        if [[ "$from_containers" == 1 || "${gateway_prepared:-0}" != 1 ]]; then
+          prepare_web_gateway "${image}" || return 1
+        fi
+        ;;
       chen)
         # JDMC can still prepare an installed container during an HA upgrade.
         if [[ "${from_containers}" == 1 ]]; then
           prepare_chen_volume "${image}" "${owner}" || return 1
         fi
         ;;
-      video-worker) prepare_video_worker_volume "${image}" "${owner}" || return 1 ;;
       ansible-executor|ansible_executor) prepare_ansible_executor "${image}" || return 1 ;;
     esac
   done
@@ -441,46 +440,6 @@ function prepare_chen_volume() {
   chown -h "${owner}" "${data_dir}" || return 1
   chown -hR "${owner}" "${data_dir}/keys" "${data_dir}/logs" "${data_dir}/go" || return 1
 }
-
-function prepare_video_worker_volume() {
-  local volume_dir data_dir image user_spec owner
-  if ! video_worker_can_start; then
-    return 0
-  fi
-
-  volume_dir=$(get_config VOLUME_DIR)
-  data_dir="${volume_dir}/video-worker/data"
-  mkdir -p "${data_dir}" || return 1
-
-  image=${1:-"$(get_image_namespace)/video-worker:${VERSION}"}
-  user_spec=${2:-}
-  if [[ -z "${user_spec}" ]]; then
-    user_spec=$(docker image inspect -f '{{.Config.User}}' "${image}") || {
-      log_error "Unable to inspect video-worker image user: ${image}"
-      return 1
-    }
-  fi
-  if [[ "${user_spec}" =~ ^[0-9]+:[0-9]+$ ]]; then
-    owner=${user_spec}
-  else
-    owner=$(docker run --rm --network none --user "${user_spec:-0}" --entrypoint /bin/sh "${image}" -c \
-      'printf "%s:%s\n" "$(id -u)" "$(id -g)"') || {
-      log_error "Unable to resolve video-worker image user: ${image}"
-      return 1
-    }
-  fi
-  if [[ ! "${owner}" =~ ^[0-9]+:[0-9]+$ ]]; then
-    log_error "Invalid video-worker image user: ${owner}"
-    return 1
-  fi
-
-  # Docker creates a missing bind-mount source as root. Match the directory to
-  # the actual image user so image UID/GID changes do not break persistence.
-  if [[ "$(stat -c '%u:%g' "${data_dir}")" != "${owner}" ]]; then
-    chown -R "${owner}" "${data_dir}" || return 1
-  fi
-}
-
 
 function remove_stopped_openbao_init_container() {
   # openbao-init is a one-shot dependency. Remove its completed container so it

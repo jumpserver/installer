@@ -269,6 +269,22 @@ printf 'PASS: unanswered backup confirmation waits 30 seconds and then completes
 AUTO_INSTALL=1 backup_db </dev/null >"${test_dir}/backup.log"
 assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
 
+# An unattended gateway upgrade cannot treat a timeout as approval to
+# migrate when the requested installer backup is missing.
+(
+  planned_gateway=jumpgate
+  if (AUTO_INSTALL=1 backup_db) </dev/null >"${test_dir}/safe-upgrade.log" 2>&1; then
+    fail 'unattended JumpGate upgrade accepted a missing backup'
+  fi
+  assert_contains "$(cat "${test_dir}/safe-upgrade.log")" 'Continue to upgrade? [y/N]'
+  if (backup_db) <<<'' >/dev/null 2>&1; then fail 'empty answer accepted a missing backup'; fi
+  (backup_db) <<<y >/dev/null
+  AUTO_INSTALL=1 SKIP_BACKUP_DB=1 backup_db </dev/null >/dev/null
+  planned_gateway=nginx
+  AUTO_INSTALL=1 backup_db </dev/null >/dev/null
+)
+printf 'PASS: failed JumpGate backups require explicit confirmation or a prearranged external backup\n'
+
 # JDMC's full-upgrade worker exports AUTO_INSTALL=1 and has no interactive
 # stdin. Exercise image selection and mock the container deployment.
 (
@@ -285,6 +301,39 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
     printf 'mock archive\n' >"${UPGRADE_TEST_IMAGES}/${service}:${VERSION}.zst"
     printf 'sha256:installed\n' >"${UPGRADE_TEST_IMAGES}/${service}:${VERSION}.sha256"
   done
+
+  (
+    # A real upgrade installs a replacement JDMC binary. Verify a failed,
+    # unattended cutover leaves both it and the virtual app files alone.
+    JUMPGATE_BUNDLED=1
+    gateway_lock() { :; }
+    plan_web_gateway() { planned_gateway=jumpgate; }
+    persist_web_gateway() { printf 'gateway\n' >>"$BACKUP_EVENTS"; }
+    prepare_virtualapp_resources() { printf 'resources\n' >>"$BACKUP_EVENTS"; }
+    backup_config() {
+      backup_config_file="$test_dir/previous-config"
+      cp "$CONFIG_FILE" "$backup_config_file"
+    }
+    write_upgrade_recovery_state() { echo "$1" >"$test_dir/recovery-state"; }
+
+    select_database postgres:18.7-trixie
+    installed_db_image=postgres:18.7-trixie
+    set_config CURRENT_VERSION v3.10.21
+    gen_safe_config >/dev/null
+    : >"$BACKUP_EVENTS"
+    if (BACKUP_RESULT=1; main) </dev/null >"$test_dir/abort.log" 2>&1; then
+      fail 'missing backup did not block the gateway upgrade'
+    fi
+    assert_eq backup "$(cat "$BACKUP_EVENTS")"
+    assert_eq safe_to_restore "$(cat "$test_dir/recovery-state")"
+    assert_eq v3.10.21 "$(get_config CURRENT_VERSION)"
+    assert_contains "$(cat "$test_dir/abort.log")" 'restored '
+
+    : >"$BACKUP_EVENTS"
+    (BACKUP_RESULT=0; main) </dev/null >"$test_dir/continue.log" 2>&1
+    assert_eq $'backup\nresources\njdmc-deploy\ngateway\nstop\nmigrations\nremove' "$(cat "$BACKUP_EVENTS")"
+  )
+  printf 'PASS: JumpGate upgrades wait for a backup before updating JDMC and virtual app resources\n'
 
   for selected_db_image in mariadb:10.6 postgres:18.7-trixie; do
     select_database "${selected_db_image}"

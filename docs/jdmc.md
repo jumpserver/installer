@@ -23,20 +23,29 @@ JDMC data lives in the sibling `jdmc` directory next to `VOLUME_DIR`. When switc
 Directories, permissions, and key initialization for all components are owned by the installer:
 
 ```bash
-./jmsctl.sh prepare ansible-executor video-worker
-./jmsctl.sh prepare --containers jms_ansible_executor jms_video-worker
+./jmsctl.sh prepare ansible-executor
+./jmsctl.sh prepare --containers jms_ansible_executor
 ```
 
 Without a service list, all enabled services are prepared. `--containers` requires stopped containers and prepares them using the images and runtime users actually used by those containers; it suits JDMC primary/standby nodes and post-patch component starts. The command does not start or recreate business containers, rewrite configuration, or touch the database.
 
-## Video worker
+## Video Worker
 
-The video-worker Compose service, container name, and configuration keys all use the `video-worker` name. Set `VIDEO_WORKER_ENABLED=0` to disable the local container without disabling KoKo's recording-transcode submission. KoKo submits recordings only when `ENABLE_VIDEO_WORKER=true` is also set. The default in-container address is `VIDEO_WORKER_HOST=http://video-worker:9000`.
+EE distributes Video Worker like Panda. The main host saves a verified offline archive in `$VOLUME_DIR/core/data/video-worker/`. It does not load the image or start a worker. Community packages omit it and disable KoKo submission.
 
-For an independently deployed worker, set `VIDEO_WORKER_ENABLED=0`, `ENABLE_VIDEO_WORKER=true`, and point `VIDEO_WORKER_HOST` at an address reachable from the KoKo container. The installer enables this feature only when `USE_XPACK=1`; with `USE_XPACK=0` it forces KoKo worker submission off. `USE_XPACK` selects the component deployment mode and is not license validation. Legacy `VIDEO_ENABLED`, `VIDEO_ENABLE`, and `${VOLUME_DIR}/video` data are migrated on upgrade.
+Before upgrading a site that submits recordings, drain the old queue and run the export command from the **new** installer directory. Use a new absolute destination. No Core credentials or live queue data are copied.
 
-Manage the worker separately with:
-
-```bash
-./jmsctl.sh video-worker {start|stop|restart|status}
+```sh
+./jmsctl.sh video-worker export /opt/video-worker-node
 ```
+
+Copy this directory to a separate Linux node of the same architecture. Use Docker Engine and Compose v2 with `--wait` support. Follow the included `README.md`. Run `./workerctl.sh init` and configure `worker.env` (0600) with a unique name, reachable Core URL, private IPv4 address and one-time registration token. Run `./workerctl.sh install`. Check the worker heartbeat, remove the token, then run `./workerctl.sh restart`. Allow TCP 9000 only from authorized KoKo or Lion instances.
+
+Set both values in the main host's `config.txt` before upgrading, using the actual address reachable from KoKo.
+
+```ini
+ENABLE_VIDEO_WORKER=true
+VIDEO_WORKER_HOST=http://192.168.10.20:9000
+```
+
+Submission is off by default. When enabled, an empty address or an old Compose alias stops the upgrade before shutdown. The former `VIDEO_WORKER_ENABLED` switch is retired. Upgrade retains the old `$VOLUME_DIR/video-worker/data` directory. Stop the old worker before migrating that directory or its identity. On the worker, persist `/srv/jumpserver-video-worker/data` as UID/GID 10001. Verify registration and replay before retiring your backups. JDMC packages must use the updated service plan for upgrades from an installation with the local worker.
