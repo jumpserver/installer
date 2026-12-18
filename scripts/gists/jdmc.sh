@@ -316,12 +316,15 @@ function jdmc_prepare_transport() (
     trap 'rm -rf -- "$stage"' EXIT
     cd "$stage" || return 1
     mkdir callback || return 1
+    # Older OpenSSL releases omit the key identifiers required by Core in strict mode.
     openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
       -subj '/CN=JumpServer JDMC node CA' -keyout issuer.key -out ca.crt \
       -config <(printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=ca' '[dn]' '[ca]' \
+        'subjectKeyIdentifier=hash' \
         'basicConstraints=critical,CA:TRUE,pathlen:0' 'keyUsage=critical,keyCertSign,cRLSign') \
       >/dev/null 2>&1 || return 1
     printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' \
+      'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' \
       'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:jdmc.host.internal' > extensions || return 1
     openssl req -new -newkey rsa:2048 -nodes -subj '/CN=JDMC callback' \
       -keyout callback/server.key -out request.csr >/dev/null 2>&1 || return 1
