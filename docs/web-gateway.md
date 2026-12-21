@@ -18,6 +18,14 @@ cd /opt/current/installer
 
 Both commands use the installed image without a pull or a database migration. Switching recreates `jms_web` and disconnects active sessions. An issuer mount change also recreates a running Core. NGINX retains the installer-managed ports and proxy trust, and writes logs under `$VOLUME_DIR/nginx/data/logs/`. JumpGate-only routes, security rules, Workers, tunnels and console access are unavailable. Check the site's access requirements before switching. Engine selection never rolls back a release.
 
+## JDMC certificate verification
+
+For `jdmc.host.internal`, NGINX trusts the JDMC node CA and JumpGate pins the callback server certificate. No manual bundle is needed. If either file is missing from a managed pair or the chain fails verification, the NGINX preflight stops before replacing Web. Restore the matching pair from the same node. Keep the private key on JDMC.
+
+Older installations can still use `nginx/tls/jdmc-selfsigned.crt` under the configuration directory. NGINX uses `localhost` as the TLS name only if that certificate verifies for it. The upstream address stays the same. Explicit `JUMPGATE_JDMC_CERT` and `JUMPGATE_JDMC_SERVER_NAME` settings and their `JUMPWAF_*` aliases take precedence. If you provide a shared PEM file for both engines, put the server certificate first, followed by the issuing CA.
+
+Run `./jmsctl.sh gateway check nginx` before switching. When the NGINX trust file changes, `gateway apply` recreates Web and disconnects active sessions. Verify that `/jdmc/` opens after the change.
+
 ## Upgrade from a JumpWAF pilot
 
 A fresh install uses `jumpgate/`. For each of the data and configuration roots, the installer reuses an existing `jumpwaf/` directory in place. Keep the old path for backups and for `streams.json` on those hosts. If both directory names exist under the same root, or either is a symlink, the installer stops. Reconcile the directories from a verified backup before retrying. Never run both gateways on the same ports.

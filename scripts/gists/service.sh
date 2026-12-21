@@ -271,6 +271,8 @@ function get_docker_compose_cmd_line() {
       gateway_dir=$(gateway_data_name) || return 1
       [[ "$gateway_dir" == jumpgate || "$gateway_dir" == jumpwaf ]] || return 1
       cmd+=" JMS_GATEWAY_DIR=$gateway_dir"
+    elif [[ "$managed_web" == 1 ]] && gateway_legacy_jdmc_localhost; then
+      cmd+=" JUMPGATE_JDMC_SERVER_NAME=localhost"
     fi
   fi
   cmd+=" docker compose"
