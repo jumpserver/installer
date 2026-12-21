@@ -84,20 +84,42 @@ function gateway_stream_plan() {
   python3 -B "$SCRIPT_DIR/jumpgate-streams.py" "$CONFIG_FILE" "$@" --services "${app_services[@]}"
 }
 
+# Before callback identities, JDMC generated a self-signed Web certificate
+# with a localhost SAN. Only adapt the TLS name, never the upstream address.
+function gateway_legacy_jdmc_localhost() {
+  local cert="$CONFIG_DIR/nginx/tls/jdmc-selfsigned.crt" transport
+  [[ -s "$cert" ]] || return 1
+  transport="$(get_current_jdmc_data_dir)/.installer/transport"
+  [[ ! -f "$transport/callback/server.crt" && ! -f "$transport/ca.crt" ]] || return 1
+  [[ -z "$(get_config_or_env JUMPGATE_JDMC_CERT)" && -z "$(get_config_or_env JUMPGATE_JDMC_SERVER_NAME)" ]] || return 1
+  openssl verify -purpose sslserver -verify_hostname localhost -check_ss_sig -trusted "$cert" "$cert" >/dev/null 2>&1
+}
+
 function gateway_prepare_files() {
-  local mode=$1 image=$2 jdmc callback
+  local mode=$1 image=$2 jdmc transport callback
   local -x JUMPGATE_STREAM_OVERLAY= JMS_WEB_ENGINE
   JMS_WEB_ENGINE=$(get_web_gateway) || return 1
   case "$mode" in
     --check|--probe) JUMPGATE_STREAM_OVERLAY=$(gateway_stream_plan --verify) || return 1 ;;
     --render) JUMPGATE_STREAM_OVERLAY=$(gateway_stream_plan) || return 1 ;;
   esac
-  jdmc=$(get_config_or_env JUMPGATE_JDMC_CERT)
-  # JDMC presents its persistent callback identity for jdmc.host.internal,
-  # independent of the public site certificate and its rotations.
-  callback="$(get_current_jdmc_data_dir)/.installer/transport/callback/server.crt"
-  if [[ -z "$jdmc" && -f "$callback" && "$(get_config_or_env JUMPGATE_JDMC_SERVER_NAME jdmc.host.internal)" == jdmc.host.internal ]]; then
-    jdmc=$callback
+  jdmc=$(get_config_or_env JUMPGATE_JDMC_CERT) || return 1
+  transport="$(get_current_jdmc_data_dir)/.installer/transport"
+  callback="$transport/callback/server.crt"
+  if [[ -z "$jdmc" && "$(get_config_or_env JUMPGATE_JDMC_SERVER_NAME jdmc.host.internal)" == jdmc.host.internal ]]; then
+    # JumpGate pins the leaf. NGINX verifies the chain against its issuing CA.
+    if [[ "$JMS_WEB_ENGINE" == nginx && ( -f "$callback" || -f "$transport/ca.crt" ) ]]; then
+      jdmc="$transport/ca.crt"
+      if ! openssl verify -purpose sslserver -verify_hostname jdmc.host.internal -trusted "$jdmc" "$callback" >/dev/null; then
+        log_error "Cannot verify the JDMC callback certificate against the node CA at $jdmc"
+        return 1
+      fi
+    elif [[ -f "$callback" ]]; then
+      jdmc=$callback
+    elif [[ "$JMS_WEB_ENGINE" == nginx ]] && gateway_legacy_jdmc_localhost; then
+      # The isolated Compose probe must use the same SNI as the actual Web service.
+      local -x JUMPGATE_JDMC_SERVER_NAME=localhost
+    fi
   fi
   HTTP_PORT="$(get_config_or_env HTTP_PORT)" python3 "$SCRIPT_DIR/jumpgate-prepare.py" "$mode" \
     "$(get_config_or_env VOLUME_DIR)" "$CONFIG_DIR" "$image" "$(get_config_or_env HTTPS_PORT)" \
@@ -223,12 +245,23 @@ function handoff_gateway_streams() {
 
 function apply_gateway() {
   local desired cmd has_socket=0 need_socket=0 desired_origin= current_origin=
+  local trust_file trust_before
+  local -a up=(up -d --pull never --no-deps)
   desired=$(get_web_gateway) || return 1
   cmd=$(get_docker_compose_cmd_line) || return 1
+  if [[ "$desired" == nginx ]]; then
+    trust_file="$(get_config_or_env VOLUME_DIR)/nginx/data/tls/jdmc.crt"
+    trust_before=$(stat -c '%d:%i' -- "$trust_file" 2>/dev/null || true)
+  fi
   prepare_web_gateway "" || return 1
+  # Compose cannot see an atomic replacement inside the bind mount. NGINX
+  # loads the trust store at startup, even when applying the same engine.
+  if [[ "$desired" == nginx && "$trust_before" != "$(stat -c '%d:%i' -- "$trust_file" 2>/dev/null || true)" ]]; then
+    up+=(--force-recreate)
+  fi
   # Release old host ports before Docker tries to publish them on Web.
   handoff_gateway_streams "$cmd" || return 1
-  ${cmd} up -d --pull never --no-deps web || return 1
+  ${cmd} "${up[@]}" web || return 1
   check_gateway_health "$desired" || return 1
   # Reconcile the isolated ticket issuer mount only if Core has or needs it.
   [[ "$(get_config_or_env CORE_ENABLED 1)" != 0 ]] || return 0

@@ -18,6 +18,14 @@ cd /opt/current/installer
 
 两种方式均使用本地镜像，无需拉取镜像或迁移数据库。切换会重建 `jms_web`，已有会话会断开。单点登录签发套接字的挂载变化时还会重建运行中的 Core。NGINX 保留安装器管理的端口和可信代理，日志写入 `$VOLUME_DIR/nginx/data/logs/`。JumpGate 专属路由、防护策略、Worker、隧道和控制台均不可用，切换前请核对访问控制要求。
 
+## JDMC 证书校验
+
+访问 `jdmc.host.internal` 时，NGINX 信任 JDMC 节点 CA，JumpGate 核对回调服务证书。默认无需手工拼接证书。若托管的证书缺少其中一张或证书链校验失败，NGINX 预检会在替换 Web 前停止。请恢复同一节点上配套的证书，私钥仅保留在 JDMC。
+
+旧版仍可使用配置目录下的 `nginx/tls/jdmc-selfsigned.crt`。仅当该自签证书能通过 `localhost` 校验时，NGINX 才使用这个 TLS 名称，回源地址不变。手工设置的 `JUMPGATE_JDMC_CERT`、`JUMPGATE_JDMC_SERVER_NAME` 和旧版 `JUMPWAF_*` 对应配置优先。两个引擎共用自定义 PEM 文件时，先放服务证书，再放签发它的 CA 证书。
+
+切换前执行 `./jmsctl.sh gateway check nginx`。NGINX 信任文件有变化时，`gateway apply` 会重建 Web 并断开现有会话。应用后请确认 `/jdmc/` 能正常打开。
+
 ## 从 JumpWAF 试用版升级
 
 新装使用 `jumpgate/`。安装器分别检查数据目录和配置目录。已有 `jumpwaf/` 的机器继续使用原路径，备份和 `streams.json` 也沿用旧位置。同一位置两个目录并存或存在软链接时，升级停止。请核对备份后整理目录，避免两套网关同时接管端口。

@@ -18,6 +18,14 @@ cd /opt/current/installer
 
 兩種方式都使用本機映像檔，無須下載或遷移資料庫。切換會重建 `jms_web`，現有連線會中斷。單一登入簽發通訊端掛載變更時，還會重建執行中的 Core。NGINX 保留安裝程式管理的連接埠和信任的代理伺服器，記錄寫入 `$VOLUME_DIR/nginx/data/logs/`。JumpGate 專屬路由、防護原則、Worker、通道和控制台均無法使用，切換前請確認存取控制需求。
 
+## JDMC 憑證驗證
+
+連線至 `jdmc.host.internal` 時，NGINX 信任 JDMC 節點 CA，JumpGate 核對回呼服務憑證。預設無須手動合併憑證。若受管理的憑證缺少其中一張或憑證鏈驗證失敗，NGINX 預先檢查會在替換 Web 前停止。請還原同一節點上配套的憑證，私密金鑰僅保留在 JDMC。
+
+舊版仍可使用設定目錄下的 `nginx/tls/jdmc-selfsigned.crt`。僅當該自我簽署憑證能通過 `localhost` 驗證時，NGINX 才會使用這個 TLS 名稱，上游位址不變。手動指定的 `JUMPGATE_JDMC_CERT`、`JUMPGATE_JDMC_SERVER_NAME` 和舊版 `JUMPWAF_*` 對應設定優先。兩個引擎共用自訂 PEM 檔案時，請先放伺服器憑證，再放簽發該憑證的 CA 憑證。
+
+切換前執行 `./jmsctl.sh gateway check nginx`。NGINX 信任檔案變更時，`gateway apply` 會重建 Web 並中斷現有連線。套用後請確認 `/jdmc/` 能正常開啟。
+
 ## 從 JumpWAF 試用版升級
 
 新安裝使用 `jumpgate/`。安裝程式分別檢查資料和設定目錄。已有 `jumpwaf/` 的主機沿用原路徑，備份及 `streams.json` 也維持原位置。同一位置兩個目錄並存或有符號連結時，升級會停止。請核對備份後整理目錄，避免兩套閘道器同時接管連接埠。

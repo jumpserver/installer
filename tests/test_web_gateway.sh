@@ -138,6 +138,28 @@ assert_contains "$nginx_cmd" "compose/web.nginx.yml"
 [[ "$(JUMPGATE_BUNDLED=0 get_docker_compose_cmd_line)" != *jumpgate* ]] || fail 'old package must not request overlay'
 if (WEB_GATEWAY=invalid get_docker_compose_cmd_line) 2>/dev/null; then fail 'invalid explicit gateway'; fi
 
+(
+  export WEB_GATEWAY=nginx
+  cert="$CONFIG_DIR/nginx/tls/jdmc-selfsigned.crt"
+  mkdir -p "$(dirname "$cert")"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=jdmc \
+    -addext 'subjectAltName=DNS:localhost' -addext 'basicConstraints=critical,CA:FALSE' \
+    -keyout "$JS_CONFIG_DIR/legacy.key" -out "$cert" >/dev/null 2>&1
+  legacy_cmd=$(get_docker_compose_cmd_line)
+  assert_contains "$legacy_cmd" 'JUMPGATE_JDMC_SERVER_NAME=localhost'
+  [[ "$(JUMPWAF_JDMC_SERVER_NAME=custom.example get_docker_compose_cmd_line)" == "$nginx_cmd" ]]
+  [[ "$(JUMPGATE_JDMC_CERT=/custom/trust.pem get_docker_compose_cmd_line)" == "$nginx_cmd" ]]
+  [[ "$(WEB_GATEWAY=jumpgate get_docker_compose_cmd_line)" == "$cmd" ]]
+  if docker compose version >/dev/null 2>&1; then
+    ${legacy_cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/legacy.json"
+    python3 -c 'import json,sys; assert json.load(sys.stdin)["services"]["web"]["environment"]["JUMPGATE_JDMC_SERVER_NAME"] == "localhost"' <"$JS_CONFIG_DIR/legacy.json"
+  fi
+  python3() { printf '%s\n' "${JUMPGATE_JDMC_SERVER_NAME:-}"; }
+  assert_eq localhost "$(gateway_prepare_files --prepare test/web)"
+  rm -f "$cert"
+)
+printf 'PASS: legacy JDMC self-signed certificate uses the verified localhost SAN in NGINX only\n'
+
 if docker compose version >/dev/null 2>&1; then
   gen_safe_config >/dev/null
   ${cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/compose.json"
