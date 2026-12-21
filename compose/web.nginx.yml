@@ -1,0 +1,22 @@
+# EE only. Keep the CE Web service and health check, with the same read-only
+# public data and published ports as JumpGate. Never mount its control sockets.
+services:
+  web:
+    command: ["nginx"]
+    labels:
+      org.jumpserver.gateway: nginx
+    stop_signal: SIGQUIT
+    stop_grace_period: 75s
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      JMS_WEB_ENGINE: nginx
+      JUMPGATE_JDMC_SERVER_NAME: ${JUMPGATE_JDMC_SERVER_NAME-${JUMPWAF_JDMC_SERVER_NAME:-}}
+      SERVER_NAME: ${SERVER_NAME:-}
+    volumes: !override
+      - ${VOLUME_DIR}/nginx/data/public:/opt/jumpserver/data:ro
+      - ${VOLUME_DIR}/core/data/static:/opt/jumpserver/data/static:ro
+      - ${VOLUME_DIR}/core/data/.well-known:/opt/jumpserver/data/.well-known:ro
+      - ${VOLUME_DIR}/core/data/media:/opt/jumpserver/data/media:ro
+      - ${VOLUME_DIR}/nginx/data/logs:/var/log/nginx
+      - ${VOLUME_DIR}/nginx/data/tls:/run/jms-tls:ro
+      - ${CONFIG_DIR}/nginx/cert:/etc/nginx/cert:ro

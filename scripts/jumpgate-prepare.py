@@ -216,17 +216,17 @@ def restore_policy(volume, source):
             (active/name).unlink()
 
 
-def publish_verification_files(data, public):
+def publish_verification_files(data, public, gid=SERVICE_ID):
     # Mount only these three trees and verification files. Existing installations
     # may have a root-only Core data directory, which must remain root-only.
-    directory(public, 0o750, 0, SERVICE_ID)
+    directory(public, 0o750, 0, gid)
     for name in ("media", "static", ".well-known"):
         ensure_tree(data, name)
         ensure_tree(public, name)
     kept = set()
     for source in data.glob("WW_verify_*.txt"):
         if re.fullmatch(r"WW_verify_[A-Za-z0-9_-]+\.txt", source.name):
-            replace(public/source.name, read_regular(source, 65536), 0o640, SERVICE_ID)
+            replace(public/source.name, read_regular(source, 65536), 0o640, gid)
             kept.add(source.name)
     for path in public.glob("WW_verify_*.txt"):
         if path.name not in kept:
@@ -245,11 +245,15 @@ def probe_startup(args, service):
     check = service["healthcheck"]["test"]
     if check[0] != "CMD":
         raise ValueError("Expected a gateway readiness command")
-    cid = subprocess.check_output([*args, "-d", service["image"]], text=True).strip()
+    run_probe(args, service, check[1:])
+
+
+def run_probe(args, service, check):
+    cid = subprocess.check_output([*args, "-d", service["image"], *service["command"]], text=True).strip()
     try:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if subprocess.run(["docker", "exec", cid, *check[1:]], stdout=subprocess.DEVNULL,
+            if subprocess.run(["docker", "exec", cid, *check], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=6).returncode == 0:
                 return
             if subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}", cid]).strip() != b"true":
@@ -260,17 +264,56 @@ def probe_startup(args, service):
         subprocess.run(["docker", "rm", "-f", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def check_nginx(args, service, config, stage, https, cert, key, jdmc, mode):
+    """Test the native entrypoint with a private copy of the site certificate."""
+    env = service["environment"]
+    if not re.fullmatch(r"[A-Za-z0-9.*_:,\[\] -]*", env.get("SERVER_NAME", "")):
+        raise ValueError("invalid NGINX SERVER_NAME")
+    if not re.fullmatch(r"\d+[kKmMgG]?", env["CLIENT_MAX_BODY_SIZE"]):
+        raise ValueError("invalid NGINX CLIENT_MAX_BODY_SIZE")
+    if https not in ("", "0"):
+        port = https.rsplit(":", 1)[-1]
+        if not port.isdigit() or not 1 <= int(port) <= 65535:
+            raise ValueError("invalid NGINX HTTPS_PORT")
+        pair = certificate_files(config/"nginx/cert", cert, key)
+        if not pair:
+            raise ValueError("NGINX requires a site-specific TLS certificate and key")
+        for name, src in zip((cert or "server.crt", key or "server.key"), pair):
+            if not re.fullmatch(r"[A-Za-z0-9_./-]+", name):
+                raise ValueError("invalid NGINX certificate filename")
+            copy = stage/"cert"/name
+            copy.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            replace(copy, src.read_bytes(), 0o600, 0)
+        args += ["-v", f"{stage}/cert:/etc/nginx/cert:ro"]
+    tls = stage/"tls"
+    directory(tls, 0o700, 0, 0)
+    jdmc_certificate(config, tls, jdmc)
+    args += ["-v", f"{tls}:/run/jms-tls:ro", "--add-host", "host.docker.internal:127.0.0.1"]
+    if mode == "--probe":
+        return run_probe(args, service, ["check", "http://localhost:51980/web/health/"])
+    # nginx -T could print certificate locations and secrets. Render the port
+    # plan only, after checking the complete configuration.
+    subprocess.run([*args, service["image"], "nginx", "-t"], check=True, stdout=subprocess.DEVNULL)
+    if mode == "--render":
+        print(env["JMS_NGINX_STREAMS"])
+
+
 def check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode):
     # Use the exact Compose environment of Web, without other services' secrets.
     # Never mount a live writable volume, socket, or any Core data in a preflight.
     installer = Path(__file__).resolve().parent.parent
-    os.environ["JMS_GATEWAY_DIR"] = gateway_dir(volume).name
+    nginx = os.getenv("JMS_WEB_ENGINE") == "nginx"
+    if not nginx:
+        os.environ["JMS_GATEWAY_DIR"] = gateway_dir(volume).name
+    web = "web" if nginx else "web.jumpgate"
     compose = ["docker", "compose", "--env-file", str(config/"config.txt"),
-               "-f", str(installer/"compose/network.yml"), "-f", str(installer/"compose/web.jumpgate.yml")]
+               "-f", str(installer/"compose/network.yml"), "-f", str(installer/f"compose/{web}.yml")]
     if https and https != "0":
-        compose.extend(["-f", str(installer/"compose/web.jumpgate.https.yml")])
+        compose.extend(["-f", str(installer/f"compose/{web}.https.yml")])
     if os.getenv("HTTP_PORT") not in (None, "", "0"):
         compose.extend(["-f", str(installer/"compose/web.http.yml")])
+    if nginx:
+        compose.extend(["-f", str(installer/"compose/web.nginx.yml")])
     overlay = os.environ.get("JUMPGATE_STREAM_OVERLAY")
     if overlay:
         compose.extend(["-f", overlay])
@@ -281,12 +324,25 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
     if service["image"] != image:
         raise ValueError("Compose gateway image differs from the selected image")
     env = service["environment"]
+    if nginx:
+        # compose config re-escapes literal dollars for a second Compose
+        # invocation. docker run consumes the value directly.
+        env["JMS_NGINX_STREAMS"] = env["JMS_NGINX_STREAMS"].replace("$$", "$")
     if env.get("JUMPGATE_SSO_ORIGIN") and https in ("", "0") and env.get("USE_LB") != "0":
         raise ValueError("console SSO needs HTTPS or a trusted TLS-terminating load balancer")
     if env.get("USE_LB") == "0" and not env.get("JUMPGATE_TRUSTED_PROXIES", "").strip():
         raise ValueError("set JUMPGATE_TRUSTED_PROXIES before enabling forwarded addresses")
     with tempfile.TemporaryDirectory(prefix="jms-gateway-") as tmp:
         stage = Path(tmp)
+        args = ["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                "--security-opt", "no-new-privileges"]
+        for host in ("core", "koko", "razor", "koko-jumpwaf", "razor-jumpwaf", "xrdp"):
+            args.extend(["--add-host", f"{host}:127.0.0.1"])
+        for name, value in env.items():
+            if value is not None:
+                args.extend(["-e", f"{name}={value}"])
+        if nginx:
+            return check_nginx(args, service, config, stage, https, cert, key, jdmc, mode)
         conf = stage/"config"
         tls = stage/"tls"
         directory(conf, 0o700, SERVICE_ID, SERVICE_ID)
@@ -301,17 +357,11 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
         if https and https != "0":
             tls_pair(tls, config/"nginx/cert", cert, key, server_names)
         jdmc_certificate(config, tls, jdmc)
-        args = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
-                "--cap-drop", "ALL", "--user", "65534:65534", "--security-opt", "no-new-privileges",
+        args += ["--read-only", "--cap-drop", "ALL", "--user", "65534:65534",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777", "-v", f"{conf}:/etc/jumpgate/config",
                 "-v", f"{tls}:/var/lib/jumpgate/tls:ro",
                 "--tmpfs", "/var/log/jumpgate:rw,nosuid,nodev,uid=65534,gid=65534,mode=0700",
                 "--tmpfs", "/opt/jumpserver/data:rw,nosuid,nodev,uid=65534,gid=65534,mode=0700"]
-        for host in ("core", "koko", "razor", "koko-jumpwaf", "razor-jumpwaf", "xrdp"):
-            args.extend(["--add-host", f"{host}:127.0.0.1"])
-        for key, value in env.items():
-            if value is not None:
-                args.extend(["-e", f"{key}={value}"])
         if mode == "--probe":
             return probe_startup(args, service)
         result = subprocess.run([*args, image, "render" if mode == "--render" else "check-migration"])
@@ -336,6 +386,16 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
     # JDMC enumerates its existing web log tree. Only the new subdirectory
     # belongs to the gateway service; legacy files can have different owners.
     log_root = ensure_tree(volume, "nginx", "data", "logs")
+    if os.getenv("JMS_WEB_ENGINE") == "nginx":
+        # No gateway policy, key handoff, admin or issuer socket in this mode.
+        # The version-matched CE image runs nginx workers as gid 101.
+        base = log_root.parent
+        data = ensure_tree(volume, "core", "data")
+        publish_verification_files(data, base/"public", 101)
+        ensure_tree(config, "nginx", "cert")
+        tls = ensure_tree(base, "tls")
+        jdmc_certificate(config, tls, jdmc)
+        return publish_versions(data, base, image)
     base = gateway_dir(volume)
     directory(log_root/base.name, 0o700, SERVICE_ID, SERVICE_ID)
     directory(base, 0o750, os.geteuid(), SERVICE_ID)
@@ -356,6 +416,10 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
             tls_pair(tls, nginx/"cert", cert, key, server_names)
         jdmc_certificate(config, tls, jdmc)
 
+    publish_versions(data, base, image)
+
+
+def publish_versions(data, base, image):
     # Core reads the desktop client versions from its original volume.
     image_id = subprocess.check_output(["docker", "image", "inspect", "-f", "{{.Id}}", image]).strip()
     manifest = data/"version.txt"

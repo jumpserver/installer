@@ -1,6 +1,9 @@
 services:
   web:
-    image: ${NAMESPACE:-jumpserver}/jumpgate:${VERSION}
+    image: ${NAMESPACE:-jumpserver}/web:${VERSION}
+    command: ["jumpgate"]
+    labels:
+      org.jumpserver.gateway: jumpgate
     container_name: jms_web
     hostname: jms_web
     # The entrypoint drops UID/GID before opening either network listener.
@@ -17,6 +20,7 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,mode=1777
     environment:
+      JMS_WEB_ENGINE: jumpgate
       TZ: ${TZ:-Asia/Shanghai}
       HTTP_PORT: ${HTTP_PORT:-0}
       HTTPS_PORT: ${HTTPS_PORT:-0}

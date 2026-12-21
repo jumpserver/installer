@@ -514,7 +514,7 @@ function backup_db() {
     # Never infer permission to migrate to JumpGate without a backup from
     # unattended mode or an expired prompt. Explicit external backups still
     # use the existing SKIP_BACKUP_DB path above.
-    if [[ "${planned_gateway:-}" == jumpgate ]]; then confirm="n"; fi
+    if [[ -n "${planned_gateway:-}" ]]; then confirm="n"; fi
     if ! read_from_input confirm "$(gettext 'Failed to backup the database. Continue to upgrade')?" "y/n" "${confirm}" 30 ||
       [[ "${confirm}" != "y" ]]; then
       exit 1
@@ -739,10 +739,10 @@ function main() {
   echo_yellow "\n4. $(gettext 'Backup database')"
   UPGRADE_CONFIG_CHANGED=1
   # Preserve the deployment order for CE and legacy EE.
-  if [[ "$planned_gateway" != jumpgate ]]; then prepare_upgrade_components; fi
+  if [[ -z "$planned_gateway" ]]; then prepare_upgrade_components; fi
   migrate_internal_mysql_root_password || exit 1
   backup_db || exit 1
-  if [[ "$planned_gateway" == jumpgate ]]; then
+  if [[ -n "$planned_gateway" ]]; then
     activate_release_gateway "$previous_version" || exit 1
     prepare_upgrade_components
   fi
@@ -817,8 +817,8 @@ function main() {
   }
 
   echo_yellow "\n8. $(gettext 'Cleanup Image')"
-  if [[ "$planned_gateway" == jumpgate && "$previous_version" != "$to_version" ]]; then
-    log_warn "The previous release ($previous_version) remains installed until you verify the new application stack. No fallback gateway was installed."
+  if [[ -n "$planned_gateway" && "$previous_version" != "$to_version" ]]; then
+    log_warn "The previous release ($previous_version) remains installed until you verify the new application stack. Switching Web engines does not roll back a release or database migration."
   else
     clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
   fi

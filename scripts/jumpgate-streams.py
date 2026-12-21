@@ -36,7 +36,7 @@ EXTRA_FIELDS = {"protocol", "published_address", "endpoints", "display_name", "a
 
 def settings(path):
     keys = {k for rows in SERVICES.values() for k, *_ in rows}
-    keys.update(("HTTP_PORT", "HTTPS_PORT", "JUMPGATE_CONSOLE_PORT", "JUMPGATE_STREAM_SUBNET", "DOCKER_SUBNET",
+    keys.update(("USE_LB", "JUMPGATE_TRUSTED_PROXIES", "HTTP_PORT", "HTTPS_PORT", "JUMPGATE_CONSOLE_PORT", "JUMPGATE_STREAM_SUBNET", "DOCKER_SUBNET",
                  "DOCKER_EXECUTOR_SUBNET", "USE_IPV6", "JUMPGATE_TCP_PROXY_STREAMS",
                  "JUMPGATE_TCP_TRUSTED_PROXIES"))
     # Preserve explicit empty values. A deleted trust list must stay deleted.
@@ -185,7 +185,87 @@ def validate_extra(name, spec):
             ipaddress.ip_network(cidr)
 
 
-def plan(cfg, enabled, extras):
+def nginx_streams(streams):
+    """Render only typed, validated fields. No display text or operator snippets."""
+    out = ["resolver 127.0.0.11 valid=10s ipv6=off;", "resolver_timeout 5s;"]
+    for i, spec in enumerate(streams.values()):
+        pool = f"jms_pool_{i}"
+        bind = spec["bind"]
+        listen = bind + (" ipv6only=off" if bind.startswith("[") else "")
+        if spec["protocol"] == "udp":
+            listen += " udp reuseport"
+        out += [f"upstream {pool} {{", f"    zone {pool} 64k;"]
+        for endpoint in spec["endpoints"]:
+            host = endpoint.rsplit(":", 1)[0].strip("[]")
+            try:
+                ipaddress.ip_address(host)
+                resolve = ""
+            except ValueError:
+                resolve = " resolve"
+            out.append(f"    server {endpoint}{resolve};")
+        out += ["}", f"limit_conn_zone $server_port zone=jms_limit_{i}:64k;"]
+        peers = spec.get("proxy_protocol_trusted_cidrs", [])
+        if peers:
+            # set_real_ip_from alone would still admit untrusted clients.
+            # Preserve both checks: actual TCP peer and a required v1/v2 address.
+            listen += " proxy_protocol"
+            out += [f"geo $realip_remote_addr $jms_trusted_{i} {{", "    default 0;"]
+            out += [f"    {peer} 1;" for peer in peers]
+            out += ["}", f'map "$jms_trusted_{i}:$proxy_protocol_addr" $jms_dest_{i} {{',
+                    '    default "";', f"    ~^1:.+ {pool};", "}"]
+            pool = f"$jms_dest_{i}"
+        out += ["server {", f"    listen {listen};",
+                f"    limit_conn jms_limit_{i} {spec.get('max_sessions', 512)};",
+                "    proxy_connect_timeout 5s;", f"    proxy_timeout {spec.get('idle_timeout_ms', 60000)}ms;"]
+        out += [f"    set_real_ip_from {peer};" for peer in peers]
+        for action in ("deny", "allow"):
+            for cidr in spec.get(action + "_cidrs", []):
+                out.append(f"    {action} {ipaddress.ip_network(cidr)};")
+        if spec.get("allow_cidrs"):
+            out.append("    deny all;")
+        if spec.get("proxy_protocol") == "v1":
+            out.append("    proxy_protocol on;")
+        out += [f"    proxy_pass {pool};", "}"]
+    return "\n".join(out)
+
+
+def nginx_real_ip(cfg):
+    if cfg.get("USE_LB") != "0":
+        return ""
+    peers = cfg.get("JUMPGATE_TRUSTED_PROXIES", "").replace(",", " ").split()
+    if not 1 <= len(peers) <= 64:
+        raise ValueError("USE_LB=0 requires 1..64 explicit JUMPGATE_TRUSTED_PROXIES CIDRs")
+    lines = ["real_ip_header X-Forwarded-For;", "real_ip_recursive on;"]
+    for peer in peers:
+        net = ipaddress.ip_network(peer)
+        if not net.prefixlen or net.is_loopback:
+            raise ValueError("trusted HTTP proxies must be specific non-loopback networks")
+        lines.append(f"set_real_ip_from {net};")
+    return "\n".join(lines)
+
+
+def nginx_listeners(streams):
+    def read(path):
+        return subprocess.check_output(["docker", "exec", "jms_web", "cat", path], text=True)
+    if read("/etc/nginx/stream.d/jms.conf") != nginx_streams(streams) + "\n":
+        raise ValueError("NGINX stream rules differ from the current port plan")
+    listeners = {}
+    for proto in ("tcp", "udp"):
+        for suffix in ("", "6"):
+            selected = {n: s for n, s in streams.items() if s["protocol"] == proto
+                        and s["bind"].startswith("[") == bool(suffix)}
+            if not selected:
+                continue
+            rows = read("/proc/net/" + proto + suffix).splitlines()[1:]
+            sockets = {int(row[1].split(":")[1], 16) for row in map(str.split, rows)
+                       if row[3] == ("0A" if proto == "tcp" else "07") and not int(row[1].split(":")[0], 16)}
+            for name, want in selected.items():
+                if publication(want["bind"])[1] in sockets:
+                    listeners[name] = dict(want, configured_endpoints=want["endpoints"])
+    return listeners
+
+
+def plan(cfg, enabled, extras, nginx=False):
     streams, ports, receivers, occupied = {}, [], {}, {}
     lan = "::" if cfg.get("USE_IPV6") == "1" else "0.0.0.0"
 
@@ -248,7 +328,16 @@ def plan(cfg, enabled, extras):
     payload = json.dumps(streams, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(payload.encode()) > 65536 or "$" in payload or len(streams) > 64:
         raise ValueError("invalid or oversized stream plan")
-    lines += ["  web:", "    environment:", "      JUMPGATE_STREAMS: " + json.dumps(payload, ensure_ascii=False)]
+    lines += ["  web:", "    environment:"]
+    if nginx:
+        # Compose interpolates dollar signs even in YAML strings.
+        rules = nginx_streams(streams)
+        if len(rules.encode()) > 98304:
+            raise ValueError("oversized NGINX stream plan")
+        lines += ["      JMS_NGINX_STREAMS: " + json.dumps(rules.replace("$", "$$")),
+                  "      JMS_NGINX_REAL_IP: " + json.dumps(nginx_real_ip(cfg))]
+    else:
+        lines.append("      JUMPGATE_STREAMS: " + json.dumps(payload, ensure_ascii=False))
     if ports:
         lines += ["    ports: " + json.dumps(ports)]
     if receivers:
@@ -327,7 +416,7 @@ def handoff(enabled, cfg, streams, receivers, actual):
     return (["web"] if release_web else []) + affected
 
 
-def verify_live(cfg, streams, receivers, actual):
+def verify_live(cfg, streams, receivers, actual, nginx=False):
     """Require both the real Docker publication and the daemon listener."""
     if "web" not in actual:
         raise ValueError("jms_web is not running")
@@ -338,10 +427,13 @@ def verify_live(cfg, streams, receivers, actual):
         private = networks.get(f"{project}_{network_name(net)}", {})
         if private.get("IPAddress") != str(net[2]):
             raise ValueError("jms_web is not on the configured PROXY sender address")
-    topology = json.loads(subprocess.check_output([
-        "docker", "exec", "-u", "65534:65534", "jms_web", "jumpgate", "ctl",
-        "--socket", "/run/jumpgate/control.sock", "topology"]))
-    listeners = {s["name"]: s for s in topology["streams"]}
+    if nginx:
+        listeners = nginx_listeners(streams)
+    else:
+        topology = json.loads(subprocess.check_output([
+            "docker", "exec", "-u", "65534:65534", "jms_web", "jumpgate", "ctl",
+            "--socket", "/run/jumpgate/control.sock", "topology"]))
+        listeners = {s["name"]: s for s in topology["streams"]}
     rows = []
     for name, want in streams.items():
         proto = want["protocol"]
@@ -358,7 +450,7 @@ def verify_live(cfg, streams, receivers, actual):
     return "\n".join(rows)
 
 
-def overlay(config, enabled, verify=False, transfer=False, live=False):
+def overlay(config, enabled, verify=False, transfer=False, live=False, nginx=False):
     folder = gateway_dir(config.parent)
     directory = folder / "compose"
     extra = folder / "streams.json"
@@ -372,7 +464,7 @@ def overlay(config, enabled, verify=False, transfer=False, live=False):
         if not isinstance(custom, dict):
             raise ValueError("streams.json must be an object keyed by service name")
     cfg = settings(config)
-    text, streams, receivers = plan(cfg, enabled, custom)
+    text, streams, receivers = plan(cfg, enabled, custom, nginx)
     if transfer or live:
         actual = running_services()
         changes = handoff(enabled, cfg, streams, receivers, actual)
@@ -380,7 +472,7 @@ def overlay(config, enabled, verify=False, transfer=False, live=False):
             return " ".join(changes)
         if changes:
             raise ValueError("backend port ownership or proxy trust differs for " + ", ".join(changes))
-        return verify_live(cfg, streams, receivers, actual)
+        return verify_live(cfg, streams, receivers, actual, nginx)
     if verify and receivers:
         check_network(receiver_network(cfg))
     # JDMC replays the exact Compose file list recorded by Docker. Do not
@@ -401,10 +493,11 @@ if __name__ == "__main__":
     parser.add_argument("config", type=Path)
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--handoff", action="store_true")
+    parser.add_argument("--nginx", action="store_true")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--services", nargs="*", required=True)
     args = parser.parse_args()
     try:
-        print(overlay(args.config, args.services, args.verify, args.handoff, args.live))
+        print(overlay(args.config, args.services, args.verify, args.handoff, args.live, args.nginx))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         sys.exit(f"JumpGate stream port plan: {exc}")

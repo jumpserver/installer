@@ -157,6 +157,8 @@ printf 'PASS: startup stops legacy services before Core, KoKo and Razor and prop
   )
   run_jmsctl stop --skip-jdmc
   assert_eq $'legacy stop\ncompose stop core koko web razor\ncompose down -v' "$(cat "${test_dir}/events")"
+  WEB_GATEWAY=nginx run_jmsctl stop --skip-jdmc
+  assert_eq $'legacy stop\ncompose stop core koko web razor\ncompose down -v' "$(cat "${test_dir}/events")"
   WEB_GATEWAY=auto run_jmsctl down
   assert_eq $'jdmc stop\ncompose stop core koko web razor\ncompose down -v' "$(cat "${test_dir}/events")"
   TEST_STORAGE='-f compose/postgresql.yml' TEST_APPS='core web' run_jmsctl stop
