@@ -35,6 +35,30 @@ class StreamPlan(unittest.TestCase):
         self.assertEqual(text.count('TRUSTED_PROXY_CIDRS: "172.30.255.250/32"'), 2)
         self.assertTrue(all(s["proxy_protocol"] == "v1" for s in streams.values()))
 
+    def test_nginx_keeps_acl_dns_and_trusted_proxy_boundary(self):
+        cfg = {"USE_IPV6": "1", "USE_LB": "0", "JUMPGATE_TRUSTED_PROXIES": "192.0.2.2/32",
+               "JUMPGATE_TCP_PROXY_STREAMS": "koko-ssh", "JUMPGATE_TCP_TRUSTED_PROXIES": "192.0.2.5/32"}
+        extra = {"vpn": dict(UDP, allow_cidrs=["10.0.0.0/8"], deny_cidrs=["10.5.0.0/16"],
+                             idle_timeout_ms=5000, max_sessions=12)}
+        text, streams, rec = gw.plan(cfg, APPS, extra, nginx=True)
+        self.assertEqual((streams, rec), gw.plan(cfg, APPS, extra)[1:])
+        self.assertNotIn("JUMPGATE_STREAMS:", text)
+        self.assertIn("set_real_ip_from 192.0.2.2/32;", text)
+        rules = gw.nginx_streams(streams)
+        self.assertIn("geo $realip_remote_addr", rules)
+        self.assertIn('default "";', rules)
+        self.assertIn("set_real_ip_from 192.0.2.5/32;", rules)
+        self.assertIn("listen [::]:2222 ipv6only=off proxy_protocol;", rules)
+        self.assertIn("listen [::]:51820 ipv6only=off udp reuseport;", rules)
+        self.assertEqual(5, rules.count("proxy_protocol on;"))
+        self.assertIn("deny 10.5.0.0/16;\n    allow 10.0.0.0/8;\n    deny all;", rules)
+        self.assertIn("server vpn-b:51820 resolve;", rules)
+        self.assertIn("proxy_timeout 5000ms;", rules)
+        self.assertIn("limit_conn jms_limit_5 12;", rules)
+        for bad in ("", "0.0.0.0/0", "192.0.2.2;"):
+            with self.assertRaises(ValueError):
+                gw.plan(dict(cfg, JUMPGATE_TRUSTED_PROXIES=bad), APPS, extra, nginx=True)
+
     def test_external_remap_and_loopback_retention(self):
         cfg = {"KOKO_SSH_PORT": "10.42.0.1:2022", "KOKO_WEB_PROXY_PORT": "127.0.0.1:15001"}
         text, streams, rec = gw.plan(cfg, ["koko"], {})

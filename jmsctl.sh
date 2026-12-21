@@ -31,7 +31,8 @@ function usage() {
   echo
   echo "Management Commands: "
   if gateway_bundled; then
-    echo "  gateway status|streams|check|render|apply|console|ctl   Manage the EE gateway"
+    echo "  gateway status|streams|check [nginx|jumpgate]|render|apply|console|ctl   Manage EE Web"
+    echo "  gateway nginx|jumpgate   Switch engines in the installed Web image"
   fi
   if is_enterprise_edition; then
     echo "  video-worker export DIRECTORY   Prepare an offline worker for a separate node"
@@ -142,14 +143,23 @@ function manage_core_processes() {
 }
 
 function start_or_restart_jumpserver() {
-  local gateway_prepared=0
+  local gateway_prepared=0 running desired
   case "$target" in
     ''|ignore_db|koko) check_video_worker_destination || return 1 ;;
     video-worker) log_error "Video Worker runs on a separate node. Use ./jmsctl.sh video-worker export DIRECTORY."; return 1 ;;
   esac
   if [[ ( -z "$target" || "$target" == ignore_db || "$target" == web ) ]] && gateway_enabled; then
+    desired=$(get_web_gateway) || return 1
+    if [[ "$target" == web ]]; then
+      running=$(live_gateway) || return 1
+      if [[ "$running" != absent && "$running" != "$desired" ]]; then
+        # Treat a config.txt change on restart web like gateway apply,
+        # including preflight, issuer reconciliation and recovery.
+        switch_web_gateway "$desired"
+        return
+      fi
+    fi
     gateway_lock || return 1
-    get_web_gateway >/dev/null || return 1
     check_web_gateway || return 1
     # Prepare files before stop/rm, even on a full stack restart.
     if [[ "$action" == restart ]]; then
@@ -171,22 +181,19 @@ function start_or_restart_jumpserver() {
 }
 
 function down_application_stack() {
-  local compose_cmd=$1 gateway storage enabled
+  local compose_cmd=$1 storage enabled
   local -a applications=()
   if gateway_enabled; then
-    gateway=$(get_web_gateway) || return 1
-    if [[ "$gateway" == jumpgate ]]; then
-      storage=$(get_db_compose_yml) || return 1
-      enabled=$(get_enabled_services) || return 1
-      if [[ -n "$storage" && " $enabled " == *" core "* ]]; then
-        # Compose down signals unrelated containers together. The Core workers
-        # still use Redis and the database while finishing their work.
-        read -r -a applications <<<"$enabled" || return 1
-        ${compose_cmd} stop "${applications[@]}" || {
-          log_error "Failed to stop application services. Leaving local storage running."
-          return 1
-        }
-      fi
+    storage=$(get_db_compose_yml) || return 1
+    enabled=$(get_enabled_services) || return 1
+    if [[ -n "$storage" && " $enabled " == *" core "* ]]; then
+      # Compose down signals unrelated containers together. The Core workers
+      # still use Redis and the database while finishing their work.
+      read -r -a applications <<<"$enabled" || return 1
+      ${compose_cmd} stop "${applications[@]}" || {
+        log_error "Failed to stop application services. Leaving local storage running."
+        return 1
+      }
     fi
   fi
   ${compose_cmd} down -v

@@ -250,7 +250,7 @@ sudo ./jmsctl.sh load_image
 
 `install` and `upgrade` detect the image package automatically; `load_image` loads it explicitly. See [Offline installation](docs/offline-installation.md) for the file layout, image manifest, and registry-prefix settings.
 
-Community packages use NGINX. For enterprise activation, JumpServer sign-in, health checks and rollback, see [Enterprise Web gateway](docs/web-gateway.md).
+Community packages use NGINX. In EE, set `WEB_GATEWAY=jumpgate` or `WEB_GATEWAY=nginx` in `config.txt`, then run `./jmsctl.sh gateway apply`. See [Enterprise Web gateway](docs/web-gateway.md).
 
 ## Enterprise edition (JDMC)
 

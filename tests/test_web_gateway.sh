@@ -128,10 +128,12 @@ for overlay in web.jumpgate.yml web.jumpgate.https.yml web.http.yml core.jumpgat
 done
 [[ "$cmd" != *'compose/web.yml'* && "$cmd" != *'compose/web.https.yml'* ]] || fail 'two Web definitions'
 images=$(OFFLINE_IMAGE_SERVICES='web,jumpgate,web' get_images)
-assert_eq 1 "$(tr ' ' '\n' <<<"$images" | grep -Fxc "offline/jms/jumpgate:$VERSION")"
-[[ "$images" != *'/web:'* ]] || fail 'EE must not pull a second gateway'
-[[ "$(WEB_GATEWAY=nginx get_images)" == *jumpgate* ]] || fail 'stale NGINX setting changed EE images'
-[[ "$(WEB_GATEWAY=nginx get_docker_compose_cmd_line)" == *web.jumpgate.yml* ]] || fail 'stale NGINX selection'
+assert_eq 1 "$(tr ' ' '\n' <<<"$images" | grep -Fxc "offline/jms/web:$VERSION")"
+[[ "$images" != *'/jumpgate:'* ]] || fail 'EE must not pull a second gateway'
+[[ "$(WEB_GATEWAY=nginx get_images)" == "$(get_images)" ]] || fail 'engine selection changed EE images'
+nginx_cmd=$(WEB_GATEWAY=nginx get_docker_compose_cmd_line)
+assert_contains "$nginx_cmd" "compose/web.nginx.yml"
+[[ "$nginx_cmd" != *core.jumpgate.yml* ]] || fail 'NGINX received a Core issuer'
 [[ "$(WEB_ENABLED=0 get_docker_compose_cmd_line)" != *jumpgate* ]] || fail 'disabled Web must not grant Core a socket'
 [[ "$(JUMPGATE_BUNDLED=0 get_docker_compose_cmd_line)" != *jumpgate* ]] || fail 'old package must not request overlay'
 if (WEB_GATEWAY=invalid get_docker_compose_cmd_line) 2>/dev/null; then fail 'invalid explicit gateway'; fi
@@ -139,11 +141,24 @@ if (WEB_GATEWAY=invalid get_docker_compose_cmd_line) 2>/dev/null; then fail 'inv
 if docker compose version >/dev/null 2>&1; then
   gen_safe_config >/dev/null
   ${cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/compose.json"
-  python3 - "$JS_CONFIG_DIR/compose.json" <<'PY'
+  ${nginx_cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/nginx.json"
+  python3 - "$JS_CONFIG_DIR/compose.json" "$JS_CONFIG_DIR/nginx.json" <<'PY'
 import json, sys
 services = json.load(open(sys.argv[1]))['services']
-web = services['web']
-assert web['image'] == 'offline/jms/jumpgate:v5.3.0-rc.1-ee'
+fallback = json.load(open(sys.argv[2]))['services']
+web, nginx = services['web'], fallback['web']
+assert web['image'] == nginx['image'] == 'offline/jms/web:v5.3.0-rc.1-ee'
+assert web['ports'] == nginx['ports'] and web['networks'] == nginx['networks']
+for name in ('koko', 'razor'):
+    assert services[name] == fallback[name]
+for service, engine in [(nginx, 'nginx'), (web, 'jumpgate')]:
+    assert service['command'] == [engine]
+    assert service['labels']['org.jumpserver.gateway'] == service['environment']['JMS_WEB_ENGINE'] == engine
+assert 'JUMPGATE_STREAMS' not in nginx['environment']
+assert nginx['environment']['JMS_NGINX_STREAMS'].count('proxy_protocol on;') == 5
+assert all('jumpgate' not in p['target'] and 'jumpwaf' not in p['target'] for p in nginx['volumes'])
+assert all(p.get('read_only') for p in nginx['volumes'] if p['target'] != '/var/log/nginx')
+assert not fallback['core']['environment'].get('JMS_JUMPGATE_SSO_ORIGIN')
 assert sorted((int(p['published']), p['target']) for p in web['ports']) == [
     (2222, 2222), (3389, 3389), (5001, 5001), (5525, 5525), (15900, 15900), (19443, 443), (19880, 80)]
 listeners = json.loads(web['environment']['JUMPGATE_STREAMS'])
@@ -199,11 +214,15 @@ printf 'PASS: single-gateway EE package keeps ports and separate issuer socket\n
 remove_config JUMPGATE_SSO_ORIGIN
 live_gateway() { echo nginx; }
 docker() {
+  if [[ "$1" == image && "$2" == inspect || "$1" == inspect && "$3" == '{{.Image}}' ]]; then
+    echo sha256:fixture
+    return
+  fi
   [[ "$1" == inspect && "$4" == jms_web ]] || return 1
   echo /etc/nginx/cert
 }
 if USE_LB=0 plan_web_gateway upgrade >/dev/null 2>&1; then fail 'missing trust must block before shutdown'; fi
-assert_eq 0 "$(has_config WEB_GATEWAY)" 'preflight modified config'
+assert_eq auto "$(get_config WEB_GATEWAY)" 'preflight modified config'
 check_web_gateway() { [[ -z "$(gateway_incompatibility)" ]]; }
 USE_LB=0 JUMPGATE_TRUSTED_PROXIES=192.0.2.5/32 plan_web_gateway upgrade
 assert_eq jumpgate "$planned_gateway"
@@ -211,15 +230,33 @@ set_config WEB_GATEWAY nginx
 set_config WEB_GATEWAY_MIGRATION_PENDING "$VERSION"
 plan_web_gateway upgrade
 persist_web_gateway
-assert_eq jumpgate "$(get_config WEB_GATEWAY)"
+assert_eq nginx "$(get_config WEB_GATEWAY)"
 assert_eq 0 "$(has_config WEB_GATEWAY_MIGRATION_PENDING)"
+set_config CURRENT_VERSION "$VERSION"
 check_gateway_health() { return 1; }
-apply_gateway() { echo "$*" >>"$JS_CONFIG_DIR/switches"; }
+apply_gateway() { get_web_gateway >>"$JS_CONFIG_DIR/switches"; [[ "$WEB_GATEWAY" != "$fail_engine" ]]; }
 if finish_web_gateway 2>/dev/null; then fail 'failed Web health was accepted'; fi
-if manage_web_gateway nginx 2>/dev/null; then fail 'legacy switch is still available'; fi
-assert_eq jumpgate "$(get_config WEB_GATEWAY)"
 [[ ! -e "$JS_CONFIG_DIR/switches" ]] || fail 'failed start changed gateway'
-printf 'PASS: EE refuses incompatible sites and never swaps a failed gateway for NGINX\n'
+fail_engine=jumpgate
+if manage_web_gateway jumpgate >/dev/null 2>&1; then fail 'unhealthy switch was accepted'; fi
+assert_eq nginx "$(get_config WEB_GATEWAY)"
+assert_eq $'jumpgate\nnginx' "$(cat "$JS_CONFIG_DIR/switches")"
+fail_engine=none
+set_config WEB_GATEWAY jumpgate
+manage_web_gateway apply >/dev/null
+assert_eq jumpgate "$(get_config WEB_GATEWAY)"
+live_gateway() { echo jumpgate; }
+set_config WEB_GATEWAY nginx
+manage_web_gateway apply >/dev/null
+assert_eq nginx "$(get_config WEB_GATEWAY)"
+live_gateway() { echo nginx; }
+set_config CURRENT_VERSION old-ee
+if manage_web_gateway jumpgate >/dev/null 2>&1; then fail 'changed a different release'; fi
+assert_eq nginx "$(get_config WEB_GATEWAY)"
+set_config CURRENT_VERSION "$VERSION"
+manage_web_gateway jumpwaf >/dev/null
+assert_eq jumpgate "$(get_config WEB_GATEWAY)"
+printf 'PASS: explicit engine selection, persistence and failed-switch restoration\n'
 
 (
   set_config CONTAINER_HEALTH_TIMEOUT 0

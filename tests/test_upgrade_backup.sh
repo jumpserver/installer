@@ -281,6 +281,8 @@ assert_contains "$(cat "${test_dir}/backup.log")" 'default: y): y'
   (backup_db) <<<y >/dev/null
   AUTO_INSTALL=1 SKIP_BACKUP_DB=1 backup_db </dev/null >/dev/null
   planned_gateway=nginx
+  if (AUTO_INSTALL=1 backup_db) </dev/null >/dev/null 2>&1; then fail 'EE NGINX backup guard skipped'; fi
+  planned_gateway=
   AUTO_INSTALL=1 backup_db </dev/null >/dev/null
 )
 printf 'PASS: failed JumpGate backups require explicit confirmation or a prearranged external backup\n'

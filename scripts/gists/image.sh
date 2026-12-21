@@ -144,11 +144,7 @@ function get_image_mappings() {
       web|jumpgate|jumpwaf)
         [[ "$web_included" == 0 ]] || continue
         web_included=1
-        if gateway_bundled; then
-          emit_app_image_mapping jumpgate "$namespace"
-        else
-          emit_app_image_mapping web "$namespace"
-        fi
+        emit_app_image_mapping web "$namespace"
         ;;
       "" | jdmc | panda | video | video-worker)
         ;;

@@ -141,7 +141,7 @@ function prepare_image_files() {
         rm -f "${save_paths[${index}]}" "${save_sha256_paths[${index}]}"
         exit 1
       fi
-      if [[ "${save_images[${index}]}" == */video-worker:* || "${save_images[${index}]}" == */jumpgate:* ]]; then
+      if [[ "${save_images[${index}]}" == */video-worker:* || ( "${JUMPGATE_BUNDLED:-0}" == 1 && "${save_images[${index}]}" == */web:* ) ]]; then
         path=${save_paths[$index]}
         (cd "$IMAGE_DIR" && sha256sum -- "${path##*/}") >"$path.sha256" || exit 1
         # A containerd-based Docker host and a classic store can report

@@ -250,7 +250,7 @@ sudo ./jmsctl.sh load_image
 
 `install` 和 `upgrade` 会自动识别镜像包，`load_image` 可显式加载。文件布局、镜像清单与仓库前缀设置见[离线安装](../docs/zh-hans/offline-installation.md)。
 
-社区版继续使用 NGINX。企业版启用 JumpGate、通过 JumpServer 登录控制台、健康检查和回退的步骤见[企业版 Web 网关](../docs/zh-hans/web-gateway.md)。
+社区版使用 NGINX。企业版在 `config.txt` 设置 `WEB_GATEWAY=jumpgate` 或 `WEB_GATEWAY=nginx`，执行 `./jmsctl.sh gateway apply` 切换。详见[企业版 Web 网关](../docs/zh-hans/web-gateway.md)。
 
 ## 企业版 JDMC
 
