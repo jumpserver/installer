@@ -2,6 +2,22 @@
 
 [English](../web-gateway.md) · [简体中文](../zh-hans/web-gateway.md) · [繁體中文](web-gateway.md)
 
+## 透過 config.txt 切換引擎
+
+編輯 `/opt/jumpserver/config/config.txt`。使用 `JS_CONFIG_DIR` 時編輯該目錄下的 `config.txt`。切換至原生 NGINX 請填寫 `WEB_GATEWAY=nginx`，恢復 JumpGate 請填寫 `WEB_GATEWAY=jumpgate`。儲存後在維護時段執行以下指令。
+
+```sh
+cd /opt/current/installer
+./jmsctl.sh gateway check
+./jmsctl.sh gateway apply
+./jmsctl.sh gateway status
+./jmsctl.sh gateway streams
+```
+
+`check` 在獨立容器內預先檢查，`status` 分別顯示設定值與目前引擎。也可直接執行 `./jmsctl.sh gateway nginx` 或 `./jmsctl.sh gateway jumpgate`。快捷指令在目標引擎通過健康檢查後寫回同一設定。預檢失敗會保留目前的服務。替換後啟動失敗時，安裝程式會嘗試恢復原引擎並傳回錯誤。手動修改的設定會保留，請在下次重新啟動前核對。
+
+兩種方式都使用本機映像檔，無須下載或遷移資料庫。切換會重建 `jms_web`，現有連線會中斷。單一登入簽發通訊端掛載變更時，還會重建執行中的 Core。NGINX 保留安裝程式管理的連接埠和信任的代理伺服器，記錄寫入 `$VOLUME_DIR/nginx/data/logs/`。JumpGate 專屬路由、防護原則、Worker、通道和控制台均無法使用，切換前請確認存取控制需求。
+
 ## 從 JumpWAF 試用版升級
 
 新安裝使用 `jumpgate/`。安裝程式分別檢查資料和設定目錄。已有 `jumpwaf/` 的主機沿用原路徑，備份及 `streams.json` 也維持原位置。同一位置兩個目錄並存或有符號連結時，升級會停止。請核對備份後整理目錄，避免兩套閘道器同時接管連接埠。
@@ -15,7 +31,7 @@
 | 部署條件 | Web 服務行為 |
 | --- | --- |
 | 社群版或沒有閘道器清單的安裝包 | 繼續使用 NGINX。舊配置中的企業版選項不會啟用閘道器。 |
-| 含閘道器清單的企業版 | 唯一的 Web 映像檔為 `jumpgate:<版本>-ee`。預檢通過後，升級會將舊 `WEB_GATEWAY=nginx` 遷移為 `jumpgate`。 |
+| 帶閘道器清單的企業版 | `web:<版本>-ee` 內含兩個引擎。未設定或 `auto` 預設使用 JumpGate。升級保留明確選擇的 `nginx`。 |
 
 安裝程式會將 `.env` 與 `compose/.env` 都連結到選定的 `config.txt`。更換 `JS_CONFIG_DIR` 後，安裝程式會修復舊連結。若其中一個路徑是一般檔案或目錄，請先核對與備份，將所需設定合入 `config.txt`，移走衝突檔案後再重試。
 
@@ -28,17 +44,17 @@
 - 未設定負載平衡器信任網段、仍在使用舊版基本驗證或國密憑證、發現不相容的 Web 掛載或缺少 Python 3.8 以上版本時，預檢會中止升級。原 NGINX 自訂指令和 TCP 連接埠需另行確認。
 - 在維護時段操作。重建 Web 會中斷經過它的 WebSocket 和 TCP 連線，並清空 UDP 工作階段。請先確認沒有正在進行的資產操作。獨立資料高可用節點仍由 JDMC 控制切換和寫入。
 
-當升級計畫使用 JumpGate 時，資料庫備份失敗會停止無人值守升級，包括 JDMC 發起的升級。互動時直接按 Enter 或等待逾時也會停止。只有通過備份步驟後，安裝程式才會更新 JDMC 和虛擬應用程式資源。請先恢復備份能力。已驗證外部備份可還原時，可以明確確認繼續，或沿用 `SKIP_BACKUP_DB=1`。使用 NGINX 時保留原確認方式。
+升級雙引擎企業版時，資料庫備份失敗會停止無人值守升級，包括 JDMC 發起的升級。互動時直接按 Enter 或等待逾時也會停止。只有通過備份步驟後，安裝程式才會更新 JDMC 和虛擬應用程式資源。請先恢復備份能力。已驗證外部備份可還原時，可以明確確認繼續，或沿用 `SKIP_BACKUP_DB=1`。
 
 新建備份目錄使用 `0700`，設定、資料庫和壓縮檔使用 `0600`。現有目錄與歷史備份權限保持不變，請檢查舊檔案權限和備份程式的讀取帳號。遇到同名檔案時會停止匯出並保留原件。
 
-啟用了 JumpGate、Core 和本機 Redis 或資料庫時，整套停機會先停止已啟用的應用程式，等背景工作退出後再關閉儲存服務。如果應用程式無法停止，安裝程式會保留儲存服務，請檢查應用程式日誌再重試。單獨停止某個服務和 `stop ignore_db` 的行為維持不變。
+啟用了 Web、Core 和本機 Redis 或資料庫時，整套停機會先停止已啟用的應用程式，等背景工作退出後再關閉儲存服務。如果應用程式無法停止，安裝程式會保留儲存服務，請檢查應用程式日誌再重試。單獨停止某個服務和 `stop ignore_db` 的行為維持不變。
 
 ## TCP 與 UDP 入口
 
 啟用企業版閘道的節點由 `jms_web` 統一發佈外部應用程式連接埠。只遷移已啟用的服務，XRDP 預設關閉。主機的原有位址與連接埠繼續生效，例如 `KOKO_SSH_PORT=10.20.30.40:22222`。容器內仍可直連原服務。僅繫結回送位址的連接埠、主機 SSH、本機資料庫與快取維持原路徑。社群版沿用原有連接埠對應。
 
-| TCP | config.txt | JumpGate | Docker |
+| TCP | config.txt | Web | Docker |
 | --- | --- | --- | --- |
 | 2222 | `KOKO_SSH_PORT` | `koko-ssh` | `koko:2222` |
 | 5001 | `KOKO_WEB_PROXY_PORT` | `koko-web-proxy` | `koko:5001` |
@@ -109,7 +125,7 @@ python3 scripts/check-web-gateway.py https://jms.example.org --connect-ip 127.0.
 - 執行中的單機在資料庫遷移前啟用失敗時，安裝器會嘗試還原原始設定、閘道器原則和上一版執行中的服務。即使還原成功，升級仍會傳回失敗。請驗證版本號、容器健康狀態、登入、資產連線與錄影播放。JDMC 在允許還原時使用上一版安裝目錄和升級前的執行清單。
 - 資料庫遷移開始後暫停寫入，優先重試相同版本。若需退回，請完整還原上一版安裝目錄、映像檔、設定、憑證、原則、應用程式資料與對應的資料庫備份。共用資料庫的節點須一併處理，禁止將舊應用程式直接連線到部分遷移的資料庫。
 
-企業版套件沒有切回同版本 NGINX 的指令。修改閘道器設定後先執行 `./jmsctl.sh gateway check`，再執行 `./jmsctl.sh gateway apply`。升級後啟動失敗時，依照記錄修正或執行整版還原。
+同版本可透過 `gateway apply` 切換引擎。啟動失敗不會自動停用 JumpGate 防護。版本還原仍需依照上述步驟完整復原。
 
 備份配置時，安裝器在配置備份檔案旁的 `.conf.jumpgate` 私有目錄儲存生效策略和模板基線。該快照不含初始密碼交付檔案和證書庫。若只剩基線，請從備份恢復生效策略。若策略和模板同時變化，先用 `./jmsctl.sh gateway render` 檢視新模板，與 `jumpgate/config/gateway.toml.installer-defaults` 對比，將需要的改動合入 `gateway.toml`，再用乾淨的新模板更新基線。保留原有屬主和許可權，執行 `gateway check` 後重試。不要用新模板覆蓋已定製的策略。
 

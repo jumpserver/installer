@@ -46,7 +46,7 @@ function capture_release_services() {
 
 function activate_release_gateway() {
   local previous=$1 status cmd entry id policy confirm=y
-  [[ "${planned_gateway:-}" == jumpgate && -n "${gateway_before_upgrade:-}" ]] || return 0
+  [[ -n "${planned_gateway:-}" && -n "${gateway_before_upgrade:-}" ]] || return 0
   # JDMC may already have shut the installation down. Never publish a new
   # listener on a previously stopped host. PostgreSQL major upgrade owns
   # service fencing and restart intent itself.
@@ -89,7 +89,7 @@ function activate_release_gateway() {
   RELEASE_WEB_CHANGED=1
   prepare_web_gateway || return 1
   ${cmd} up -d --pull never --no-deps web || return 1
-  check_gateway_health jumpgate || return 1
+  check_gateway_health "$planned_gateway" || return 1
   log_success "The new EE gateway is healthy. Database migration can proceed."
 }
 

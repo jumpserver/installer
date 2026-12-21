@@ -132,14 +132,18 @@ REDIS_PASSWORD=
 #
 HTTP_PORT=80
 
-# Enterprise packages with a bundled gateway use JumpGate. Community packages keep NGINX.
-# Upgrade in a separate directory. Recovery uses the previous release.
+# EE Web engine. Change this value and run ./jmsctl.sh gateway apply.
+# auto uses JumpGate in a dual-engine EE package. CE always uses NGINX.
+# nginx keeps the Web and TCP/UDP ports but disables JumpGate policies and console.
+# Valid values: auto, jumpgate, nginx
+WEB_GATEWAY=auto
+
 # Enable the enterprise console for a single HTTPS origin, without a trailing slash.
 # Requires Core and Web on this node, a valid HTTPS certificate and rbac.view_jdmc.
 # JUMPGATE_SSO_ORIGIN=https://jumpserver.example.com
-# With USE_LB=0, identify trusted load balancers before switching to JumpGate.
+# With USE_LB=0, identify trusted load balancers for either EE Web engine.
 # JUMPGATE_TRUSTED_PROXIES=192.0.2.10/32,192.0.2.11/32
-# EE automatically publishes enabled public application TCP ports on JumpGate.
+# EE automatically publishes enabled public application TCP ports on Web.
 # Keep this dedicated private /29 clear of existing networks and host routes.
 # JUMPGATE_STREAM_SUBNET=172.30.255.248/29
 # Set both lines ONLY when these listeners receive PROXY v1/v2 from an LB.

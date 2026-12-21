@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Each package has exactly one Web implementation.
+# One EE Web image provides both engines. CE and legacy releases keep native nginx.
 # Tag suffix, edition and manifest are independent inputs (including during upgrades).
 function gateway_bundled() {
   [[ "${JUMPGATE_BUNDLED:-0}" == 1 && "${VERSION:-}" == *-ee ]] && is_enterprise_edition
@@ -11,10 +11,9 @@ function get_web_gateway() {
     return
   fi
   case "$(get_config_or_env WEB_GATEWAY auto)" in
-    # A previous release may have persisted nginx. Migrate it only after
-    # checking the old mounts, proxy trust, certificates and credentials.
-    auto|jumpgate|jumpwaf|nginx) echo jumpgate ;;
-    *) log_error 'Invalid WEB_GATEWAY in the existing configuration'; return 1 ;;
+    auto|jumpgate|jumpwaf) echo jumpgate ;;
+    nginx) echo nginx ;;
+    *) log_error 'Invalid WEB_GATEWAY. Expected auto, jumpgate or nginx in config.txt'; return 1 ;;
   esac
 }
 
@@ -23,7 +22,7 @@ function gateway_data_name() {
 }
 
 function gateway_image() {
-  printf '%s/jumpgate:%s\n' "$(get_image_namespace)" "$VERSION"
+  printf '%s/web:%s\n' "$(get_image_namespace)" "$VERSION"
 }
 
 function gateway_enabled() {
@@ -76,8 +75,10 @@ function gateway_incompatibility() {
 # Use the same immutable overlay for Compose, the isolated upgrade probe and
 # the Web adapter. No CLI command may put publications back on a backend.
 function gateway_stream_plan() {
-  local enabled
+  local enabled engine
   local -a app_services
+  engine=$(get_web_gateway) || return 1
+  if [[ "$engine" == nginx ]]; then set -- --nginx "$@"; fi
   enabled=$(get_enabled_services) || return 1
   read -r -a app_services <<<"$enabled"
   python3 -B "$SCRIPT_DIR/jumpgate-streams.py" "$CONFIG_FILE" "$@" --services "${app_services[@]}"
@@ -85,7 +86,8 @@ function gateway_stream_plan() {
 
 function gateway_prepare_files() {
   local mode=$1 image=$2 jdmc callback
-  local -x JUMPGATE_STREAM_OVERLAY=
+  local -x JUMPGATE_STREAM_OVERLAY= JMS_WEB_ENGINE
+  JMS_WEB_ENGINE=$(get_web_gateway) || return 1
   case "$mode" in
     --check|--probe) JUMPGATE_STREAM_OVERLAY=$(gateway_stream_plan --verify) || return 1 ;;
     --render) JUMPGATE_STREAM_OVERLAY=$(gateway_stream_plan) || return 1 ;;
@@ -119,12 +121,16 @@ function check_web_gateway() {
     log_error "Gateway image revision differs from the installed release"
     return 1
   fi
+  if [[ "$(docker image inspect -f '{{index .Config.Labels "org.jumpserver.web.engines"}}' "$image")" != nginx,jumpgate ]]; then
+    log_error "The selected Web image does not contain both NGINX and JumpGate"
+    return 1
+  fi
   if [[ "$(docker image inspect -f '{{index .Config.Labels "org.jumpserver.gateway.streams"}}' "$image")" != 1 ]]; then
     log_error "This EE release needs a gateway image with managed TCP/UDP listeners"
     return 1
   fi
   gateway_prepare_files --check "$image" || {
-    log_error "JumpGate preflight failed. Existing configuration and active services were not changed."
+    log_error "Web gateway preflight failed. Existing configuration and active services were not changed."
     return 1
   }
 }
@@ -142,7 +148,7 @@ function plan_web_gateway() {
     mounts=$(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' jms_web) || return 1
     while IFS= read -r path; do
       case "$path" in
-        /etc/nginx/cert|/etc/nginx/gm_certs|/var/log/nginx|/opt/jumpserver/data|'') ;;
+        /etc/nginx/cert|/etc/nginx/gm_certs|/run/jms-tls|/var/log/nginx|/opt/jumpserver/data|'') ;;
         /opt/jumpserver/data/static|/opt/jumpserver/data/.well-known|/opt/jumpserver/data/media|/opt/jumpserver/data/version.txt)
           [[ -d "$volume/nginx/data/public" ]] || { log_error "Review custom Web mount: $path"; return 1; }
           ;;
@@ -157,9 +163,6 @@ function plan_web_gateway() {
     issue=$(gateway_incompatibility) || return 1
     if [[ -n "$issue" ]]; then log_error "$issue"; return 1; fi
     return 0
-  fi
-  if [[ "$(get_config_or_env WEB_GATEWAY auto)" == nginx ]]; then
-    log_warn "This EE release uses JumpGate. The old WEB_GATEWAY=nginx setting will be migrated."
   fi
   check_web_gateway
 }
@@ -180,6 +183,11 @@ function prepare_web_gateway() {
     # HA may be preparing a stopped container from the previous release.
     kind=$(docker image inspect -f '{{if .Config.Labels}}{{index .Config.Labels "org.jumpserver.gateway"}}{{end}}' "$image" 2>/dev/null || true)
     [[ "$kind" == jumpgate ]] || return 0
+    # A stopped dual-engine Web image has both binaries. Its container
+    # label records the engine JDMC will actually resume.
+    local WEB_GATEWAY
+    WEB_GATEWAY=$(live_gateway) || return 1
+    [[ "$WEB_GATEWAY" == nginx || "$WEB_GATEWAY" == jumpgate ]] || return 1
   else
     image=$(gateway_image)
   fi
@@ -193,9 +201,7 @@ function check_gateway_health() {
     log_error "The running jms_web does not match the selected gateway"
     return 1
   }
-  if [[ "$desired" == jumpgate ]]; then
-    gateway_stream_plan --live >/dev/null || return 1
-  fi
+  WEB_GATEWAY="$desired" gateway_stream_plan --live >/dev/null || return 1
 }
 
 # Only re-create live receivers whose publications or trust network actually
@@ -207,7 +213,7 @@ function handoff_gateway_streams() {
   names=$(gateway_stream_plan --handoff) || return 1
   [[ -n "$names" ]] || return 0
   read -r -a targets <<<"$names"
-  echo "Updating JumpGate port ownership: $names"
+  echo "Updating Web port ownership: $names"
   if [[ "${targets[0]}" == web ]]; then
     ${cmd} stop web || return 1
     targets=("${targets[@]:1}")
@@ -216,16 +222,18 @@ function handoff_gateway_streams() {
 }
 
 function apply_gateway() {
-  local cmd has_socket=0 need_socket=0 desired_origin= current_origin=
+  local desired cmd has_socket=0 need_socket=0 desired_origin= current_origin=
+  desired=$(get_web_gateway) || return 1
   cmd=$(get_docker_compose_cmd_line) || return 1
   prepare_web_gateway "" || return 1
   # Release old host ports before Docker tries to publish them on Web.
   handoff_gateway_streams "$cmd" || return 1
   ${cmd} up -d --pull never --no-deps web || return 1
-  check_gateway_health jumpgate || return 1
+  check_gateway_health "$desired" || return 1
   # Reconcile the isolated ticket issuer mount only if Core has or needs it.
   [[ "$(get_config_or_env CORE_ENABLED 1)" != 0 ]] || return 0
-  desired_origin=$(get_config_or_env JUMPGATE_SSO_ORIGIN)
+  [[ "$(docker inspect -f '{{.State.Running}}' jms_core 2>/dev/null)" == true ]] || return 0
+  if [[ "$desired" == jumpgate ]]; then desired_origin=$(get_config_or_env JUMPGATE_SSO_ORIGIN); fi
   if [[ -n "$desired_origin" ]]; then need_socket=1; fi
   if [[ "$(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' jms_core 2>/dev/null)" == *"/run/jumpwaf-sso"* ]]; then
     has_socket=1
@@ -261,11 +269,11 @@ function wait_gateway_upstreams() {
     done
     [[ -n "$missing" ]] || return 0
     if (( SECONDS >= deadline )); then
-      log_error "JumpGate is running, but these upstreams are not ready:$missing. Kept JumpGate. Check ./jmsctl.sh status and service logs."
+      log_error "Web is running, but these upstreams are not ready:$missing. Check ./jmsctl.sh status and service logs."
       return 1
     fi
     if [[ "$previous" != "$missing" ]]; then
-      echo "Waiting for JumpGate upstreams:$missing"
+      echo "Waiting for Web upstreams:$missing"
       previous=$missing
     fi
     sleep 2
@@ -273,20 +281,74 @@ function wait_gateway_upstreams() {
 }
 
 function finish_web_gateway() {
+  local desired
   gateway_enabled || return 0
-  check_gateway_health jumpgate || return 1
+  desired=$(get_web_gateway) || return 1
+  check_gateway_health "$desired" || return 1
   if [[ "${1:-}" == stack ]]; then
     wait_gateway_upstreams || return 1
-    check_gateway_health jumpgate || return 1
+    check_gateway_health "$desired" || return 1
   fi
 }
 
+# Explicit changes are local to the installed release. Never pull, run an
+# upgrade or silently replace a failed JumpGate with a less restrictive engine.
+function switch_web_gateway() (
+  local target=$1 old previous configured image planned_gateway current active_id local_id
+  gateway_lock || return 1
+  current=$(get_config CURRENT_VERSION)
+  if [[ "$current" != "$VERSION" ]]; then
+    log_error "Run gateway changes from the installed release ($current)"
+    return 1
+  fi
+  old=$(live_gateway) || return 1
+  image=$(gateway_image) || return 1
+  if [[ "$old" != absent ]]; then
+    active_id=$(docker inspect -f '{{.Image}}' jms_web) || return 1
+    local_id=$(docker image inspect -f '{{.Id}}' "$image") || return 1
+    if [[ -z "$local_id" || "$active_id" != "$local_id" ]]; then
+      log_error "jms_web uses another image. Complete the release upgrade first."
+      return 1
+    fi
+  fi
+  previous=$(get_config WEB_GATEWAY)
+  configured=$(has_config WEB_GATEWAY)
+  local WEB_GATEWAY=$target
+  plan_web_gateway || return 1
+  if [[ "$target" == nginx && "$old" != nginx ]]; then
+    log_warn "NGINX does not enforce JumpGate policies or serve the gateway console. Active Web and stream connections may reconnect."
+  fi
+  if apply_gateway && persist_web_gateway && gen_safe_config >/dev/null; then
+    return 0
+  fi
+  log_error "Could not activate $target. Restoring the previous selection."
+  if [[ "$configured" == 1 ]]; then
+    set_config WEB_GATEWAY "$previous" || log_error "Cannot restore WEB_GATEWAY"
+  else
+    remove_config WEB_GATEWAY || log_error "Cannot clear WEB_GATEWAY"
+  fi
+  gen_safe_config >/dev/null || log_error "Cannot restore service configuration"
+  if [[ "$old" != absent && "$old" != "$target" ]]; then
+    WEB_GATEWAY=$old
+    if apply_gateway; then
+      log_warn "Restored $old using the installed Web image."
+    else
+      log_error "Could not restore $old. Check ./jmsctl.sh gateway status and ./jmsctl.sh tail web."
+    fi
+  fi
+  return 1
+)
+
 function manage_web_gateway() {
   local command=${1:-status} old chosen base image
+  case "$command" in
+    ctl) ;;
+    check) (( $# <= 2 )) || return 2 ;;
+    *) (( $# <= 1 )) || return 2 ;;
+  esac
   gateway_enabled || { log_error "This command requires an EE package with JumpGate and Web enabled"; return 1; }
   chosen=$(get_web_gateway) || return 1
   old=$(live_gateway) || return 1
-  base="$(get_config_or_env VOLUME_DIR)/$(gateway_data_name)" || return 1
   image=$(gateway_image)
   case "$command" in
     status)
@@ -295,16 +357,22 @@ function manage_web_gateway() {
         docker inspect -f 'Image: {{.Config.Image}} ({{.State.Status}}{{if .State.Health}}, {{.State.Health.Status}}{{end}})' jms_web
       fi
       ;;
-    check) check_web_gateway && log_success 'JumpGate preflight passed' ;;
-    streams) gateway_stream_plan --live ;;
-    render) gateway_prepare_files --render "$image" ;;
-    jumpgate|jumpwaf|apply)
+    check)
+      case "${2:-$chosen}" in
+        nginx|jumpgate) local WEB_GATEWAY=${2:-$chosen} ;;
+        *) log_error 'Expected nginx or jumpgate'; return 2 ;;
+      esac
       local planned_gateway
-      gateway_lock || return 1
-      plan_web_gateway || return 1
-      apply_gateway || return 1
-      persist_web_gateway && gen_safe_config >/dev/null
+      plan_web_gateway && log_success "$WEB_GATEWAY preflight passed"
       ;;
+    streams)
+      [[ "$old" != absent ]] || { log_error "jms_web is not running"; return 1; }
+      WEB_GATEWAY=$old gateway_stream_plan --live
+      ;;
+    render) gateway_prepare_files --render "$image" ;;
+    jumpgate|jumpwaf) switch_web_gateway jumpgate ;;
+    nginx) switch_web_gateway nginx ;;
+    apply) switch_web_gateway "$chosen" ;;
     console|ctl)
       [[ "$old" == jumpgate ]] || { log_error 'JumpGate is not running'; return 1; }
       if [[ "$command" == ctl ]]; then
@@ -312,6 +380,7 @@ function manage_web_gateway() {
         docker exec -i --user 65534:65534 jms_web jumpgate ctl --socket /run/jumpgate/control.sock "$@"
         return
       fi
+      base="$(get_config_or_env VOLUME_DIR)/$(gateway_data_name)" || return 1
       echo "Local console only. Initial password handoff: $base/bootstrap/initial-password"
       # A PID 1 without an init process can ignore SIGINT and leak a host listener.
       exec docker run --rm --init --name jms_jumpgate_console --pull never --network host \
@@ -320,6 +389,6 @@ function manage_web_gateway() {
         -v "$base/config:/etc/jumpgate/config:ro" -v "$base/run:/run/jumpgate:ro" \
         -e "JUMPGATE_CONSOLE_PORT=$(get_config_or_env JUMPGATE_CONSOLE_PORT 39090)" "$image" console
       ;;
-    *) log_error 'Usage: ./jmsctl.sh gateway status|streams|check|render|apply|console|ctl'; return 2 ;;
+    *) log_error 'Usage: ./jmsctl.sh gateway status|streams|check [nginx|jumpgate]|render|apply|nginx|jumpgate|console|ctl'; return 2 ;;
   esac
 }

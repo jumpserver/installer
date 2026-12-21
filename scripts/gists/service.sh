@@ -244,7 +244,7 @@ function get_docker_compose_services() {
 }
 
 function get_docker_compose_cmd_line() {
-  local gateway=nginx stream_overlay
+  local gateway=nginx stream_overlay managed_web=0
   postgresql_upgrade_start_guard || return 1
   ignore_db=${1-}
   use_ipv6=$(get_config USE_IPV6)
@@ -265,6 +265,7 @@ function get_docker_compose_cmd_line() {
   fi
   if [[ " ${services} " == *" web "* ]]; then
     gateway=$(get_web_gateway) || return 1
+    if gateway_enabled; then managed_web=1; fi
     if [[ "$gateway" == jumpgate ]]; then
       local gateway_dir
       gateway_dir=$(gateway_data_name) || return 1
@@ -313,14 +314,15 @@ function get_docker_compose_cmd_line() {
   fi
 
   if [[ "${cap_addon}" == "1" ]]; then
-    if [[ "$gateway" == jumpgate ]]; then
+    if [[ "$managed_web" == 1 ]]; then
       if [[ " ${services} " == *" core "* ]]; then cmd+=" -f compose/cap_addon.core.yml"; fi
     else
       cmd+=" -f compose/cap_addon.yml"
     fi
   fi
 
-  if [[ "$gateway" == jumpgate ]]; then
+  if [[ "$managed_web" == 1 ]]; then
+    if [[ "$gateway" == nginx ]]; then cmd+=" -f compose/web.nginx.yml"; fi
     stream_overlay=$(gateway_stream_plan) || return 1
     [[ -n "$stream_overlay" && "$stream_overlay" != *[[:space:]]* ]] || return 1
     cmd+=" -f $stream_overlay"

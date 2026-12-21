@@ -44,7 +44,7 @@ function load_image_files() {
     fi
 
     alternate_id='' is_gateway=0
-    if gateway_bundled && [[ "$image" == */jumpgate:* ]]; then
+    if gateway_bundled && [[ "$image" == */web:* ]]; then
       is_gateway=1
       if [[ -f "${sha256_path%.sha256}.config.sha256" ]]; then
         alternate_id=$(cat "${sha256_path%.sha256}.config.sha256")

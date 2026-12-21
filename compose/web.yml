@@ -1,6 +1,7 @@
 services:
   web:
     image: ${NAMESPACE:-jumpserver}/web:${VERSION}
+    command: ["nginx", "-g", "daemon off;"]
     container_name: jms_web
     hostname: jms_web
     ulimits:
