@@ -16,7 +16,11 @@ cd /opt/current/installer
 
 `check` validates the selected engine without stopping Web. `status` shows the configured and actual engine separately. The shortcuts `./jmsctl.sh gateway nginx` and `./jmsctl.sh gateway jumpgate` preflight the target and persist the same key after a healthy start. A failed preflight leaves the current service running. If activation fails after replacement, the installer attempts to restore the previous engine and reports failure. Fix any pending edits before the next restart.
 
-Both commands use the installed image without a pull or a database migration. Switching recreates `jms_web` and disconnects active sessions. An issuer mount change also recreates a running Core. NGINX retains the installer-managed ports and proxy trust, and writes logs under `$VOLUME_DIR/nginx/data/logs/`. JumpGate-only routes, security rules, Workers, tunnels and console access are unavailable. Check the site's access requirements before switching. Engine selection never rolls back a release.
+Both commands use the installed image without a pull or a database migration. With a compatible EE Core, changing only the engine recreates just `jms_web`. Active Web, WebSocket and TCP connections can drop. When console SSO is configured, Core keeps a read-only mount of the issuer directory. The menu and both SSO endpoints follow the live local issuer. NGINX has no access to that directory. Reload the browser after a switch.
+
+Older Core images retain the previous behavior. Changing `JUMPGATE_SSO_ORIGIN`, adding or removing SSO, or correcting a mismatched mount can still recreate a running Core. Check for active sessions and background jobs first.
+
+NGINX retains the installer-managed ports and proxy trust, and writes logs under `$VOLUME_DIR/nginx/data/logs/`. JumpGate-only routes, security rules, Workers, tunnels and console access are unavailable. Check the site's access requirements before switching. Engine selection never rolls back a release.
 
 ## TLCP on the Enterprise HTTPS listener
 

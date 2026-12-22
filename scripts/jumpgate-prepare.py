@@ -413,6 +413,9 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
     if not volume.is_absolute() or not config.is_absolute():
         raise ValueError("VOLUME_DIR and CONFIG_DIR must be absolute paths")
     nginx = os.getenv("JMS_WEB_ENGINE") == "nginx"
+    issuer = nginx and os.getenv("JMS_CORE_ISSUER_MOUNT") == "1"
+    if issuer and (gateway_dir(volume)/"sso").is_symlink():
+        raise ValueError("unexpected symlink in the Core issuer directory")
     pair = site_pair(config, https, cert, key, nginx)
     if nginx and https not in ("", "0") and not pair:
         raise ValueError("NGINX requires a site-specific TLS certificate and key")
@@ -446,7 +449,11 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
     if not (config/"nginx/cert").is_symlink():
         ensure_tree(config, "nginx", "cert")
     if nginx:
-        # No gateway policy, key handoff, admin or issuer socket in this mode.
+        # Core alone retains its read-only bind. Never expose it to NGINX.
+        if issuer:
+            root = gateway_dir(volume)
+            directory(root, 0o750, os.geteuid(), SERVICE_ID)
+            directory(root/"sso", 0o700, SERVICE_ID, SERVICE_ID)
         # The version-matched CE image runs nginx workers as gid 101.
         base = log_root.parent
         data = ensure_tree(volume, "core", "data")

@@ -244,7 +244,7 @@ function get_docker_compose_services() {
 }
 
 function get_docker_compose_cmd_line() {
-  local gateway=nginx stream_overlay managed_web=0
+  local gateway=nginx stream_overlay managed_web=0 core_issuer=0
   postgresql_upgrade_start_guard || return 1
   ignore_db=${1-}
   use_ipv6=$(get_config USE_IPV6)
@@ -266,12 +266,16 @@ function get_docker_compose_cmd_line() {
   if [[ " ${services} " == *" web "* ]]; then
     gateway=$(get_web_gateway) || return 1
     if gateway_enabled; then managed_web=1; fi
-    if [[ "$gateway" == jumpgate ]]; then
+    if [[ "$managed_web" == 1 && " ${services} " == *" core "* ]] && gateway_core_issuer_mount "$gateway"; then
+      core_issuer=1
+    fi
+    if [[ "$gateway" == jumpgate || "$core_issuer" == 1 ]]; then
       local gateway_dir
       gateway_dir=$(gateway_data_name) || return 1
       [[ "$gateway_dir" == jumpgate || "$gateway_dir" == jumpwaf ]] || return 1
       cmd+=" JMS_GATEWAY_DIR=$gateway_dir"
-    elif [[ "$managed_web" == 1 ]] && gateway_legacy_jdmc_localhost; then
+    fi
+    if [[ "$gateway" == nginx && "$managed_web" == 1 ]] && gateway_legacy_jdmc_localhost; then
       cmd+=" JUMPGATE_JDMC_SERVER_NAME=localhost"
     fi
   fi
@@ -288,7 +292,7 @@ function get_docker_compose_cmd_line() {
       cmd+=" -f compose/${service}.yml"
     fi
   done
-  if [[ "$gateway" == jumpgate && " ${services} " == *" core "* && -n "$(get_config_or_env JUMPGATE_SSO_ORIGIN)" ]]; then
+  if [[ "$core_issuer" == 1 ]]; then
     cmd+=" -f compose/core.jumpgate.yml"
   fi
   if is_jdmc_enabled && [[ ${JDMC_CALLBACK_UNAVAILABLE:-0} != 1 && -d "$(get_current_jdmc_data_dir)/config/core" ]]; then
