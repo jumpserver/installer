@@ -25,6 +25,16 @@ function gateway_image() {
   printf '%s/web:%s\n' "$(get_image_namespace)" "$VERSION"
 }
 
+# New Core images hide both the menu and the SSO APIs when the local issuer
+# is unavailable. Older images still need the mount removed under NGINX.
+function gateway_core_issuer_mount() {
+  local engine=$1 image
+  [[ "$(get_config_or_env CORE_ENABLED 1)" != 0 && -n "$(get_config_or_env JUMPGATE_SSO_ORIGIN)" ]] || return 1
+  [[ "$engine" == jumpgate ]] && return 0
+  image=${gateway_live_core_image:-"$(get_image_namespace)/core:$VERSION"}
+  [[ "$(docker image inspect -f '{{if .Config.Labels}}{{index .Config.Labels "org.jumpserver.core.jumpgate-sso"}}{{end}}' "$image" 2>/dev/null)" == live-v1 ]]
+}
+
 function gateway_enabled() {
   gateway_bundled && [[ "$(get_config_or_env WEB_ENABLED 1)" != 0 ]]
 }
@@ -95,8 +105,11 @@ function gateway_legacy_jdmc_localhost() {
 
 function gateway_prepare_files() {
   local mode=$1 image=$2 jdmc transport callback
-  local -x JUMPGATE_STREAM_OVERLAY= JMS_WEB_ENGINE
+  local -x JUMPGATE_STREAM_OVERLAY= JMS_WEB_ENGINE JMS_CORE_ISSUER_MOUNT=0
   JMS_WEB_ENGINE=$(get_web_gateway) || return 1
+  if [[ "$JMS_WEB_ENGINE" == nginx ]] && gateway_core_issuer_mount nginx; then
+    JMS_CORE_ISSUER_MOUNT=1
+  fi
   case "$mode" in
     --check|--probe) JUMPGATE_STREAM_OVERLAY=$(gateway_stream_plan --verify) || return 1 ;;
     --render) JUMPGATE_STREAM_OVERLAY=$(gateway_stream_plan) || return 1 ;;
@@ -256,11 +269,26 @@ function handoff_gateway_streams() {
 }
 
 function apply_gateway() {
-  local desired cmd has_socket=0 need_socket=0 desired_origin= current_origin=
+  local desired cmd gateway_live_core_image= desired_origin= current_origin= current_mount= desired_mount=
   local trust_file trust_before
   local -a up=(up -d --pull never --no-deps)
   desired=$(get_web_gateway) || return 1
+  # A manual switch must negotiate with the running Core, not a newer image
+  # that may already have been loaded under the same tag during an upgrade.
+  if [[ "$(get_config_or_env CORE_ENABLED 1)" != 0 ]]; then
+    gateway_live_core_image=$(docker inspect -f '{{if .State.Running}}{{.Image}}{{end}}' jms_core 2>/dev/null || true)
+  fi
   cmd=$(get_docker_compose_cmd_line) || return 1
+  if [[ -n "$gateway_live_core_image" ]]; then
+    current_mount=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/jumpwaf-sso"}}{{.Source}}:{{.RW}}{{end}}{{end}}' jms_core) || return 1
+    if [[ -n "$current_mount" ]]; then
+      current_origin=$(docker exec jms_core printenv JMS_JUMPGATE_SSO_ORIGIN 2>/dev/null || true)
+    fi
+    if gateway_core_issuer_mount "$desired"; then
+      desired_origin=$(get_config_or_env JUMPGATE_SSO_ORIGIN)
+      desired_mount="$(get_config_or_env VOLUME_DIR)/$(gateway_data_name)/sso:false" || return 1
+    fi
+  fi
   if [[ "$desired" == nginx ]]; then
     trust_file="$(get_config_or_env VOLUME_DIR)/nginx/data/tls/jdmc.crt"
     trust_before=$(stat -c '%d:%i' -- "$trust_file" 2>/dev/null || true)
@@ -275,16 +303,10 @@ function apply_gateway() {
   handoff_gateway_streams "$cmd" || return 1
   ${cmd} "${up[@]}" web || return 1
   check_gateway_health "$desired" || return 1
-  # Reconcile the isolated ticket issuer mount only if Core has or needs it.
-  [[ "$(get_config_or_env CORE_ENABLED 1)" != 0 ]] || return 0
-  [[ "$(docker inspect -f '{{.State.Running}}' jms_core 2>/dev/null)" == true ]] || return 0
-  if [[ "$desired" == jumpgate ]]; then desired_origin=$(get_config_or_env JUMPGATE_SSO_ORIGIN); fi
-  if [[ -n "$desired_origin" ]]; then need_socket=1; fi
-  if [[ "$(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' jms_core 2>/dev/null)" == *"/run/jumpwaf-sso"* ]]; then
-    has_socket=1
-    current_origin=$(docker exec jms_core printenv JMS_JUMPGATE_SSO_ORIGIN 2>/dev/null || true)
-  fi
-  if [[ "$has_socket" != "$need_socket" || "$current_origin" != "$desired_origin" ]]; then
+  # Reconcile real SSO configuration changes only. Never start a standby Core.
+  if [[ "$current_mount" != "$desired_mount" || "$current_origin" != "$desired_origin" ]]; then
+    [[ "$(docker inspect -f '{{if .State.Running}}{{.Image}}{{end}}' jms_core)" == "$gateway_live_core_image" ]] || return 1
+    echo "Updating Core SSO configuration"
     ${cmd} up -d --pull never --no-deps --wait --wait-timeout 180 core || return 1
   fi
 }

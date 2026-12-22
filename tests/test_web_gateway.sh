@@ -133,10 +133,88 @@ assert_eq 1 "$(tr ' ' '\n' <<<"$images" | grep -Fxc "offline/jms/web:$VERSION")"
 [[ "$(WEB_GATEWAY=nginx get_images)" == "$(get_images)" ]] || fail 'engine selection changed EE images'
 nginx_cmd=$(WEB_GATEWAY=nginx get_docker_compose_cmd_line)
 assert_contains "$nginx_cmd" "compose/web.nginx.yml"
-[[ "$nginx_cmd" != *core.jumpgate.yml* ]] || fail 'NGINX received a Core issuer'
+[[ "$nginx_cmd" != *core.jumpgate.yml* ]] || fail 'legacy Core received a disabled issuer'
 [[ "$(WEB_ENABLED=0 get_docker_compose_cmd_line)" != *jumpgate* ]] || fail 'disabled Web must not grant Core a socket'
 [[ "$(JUMPGATE_BUNDLED=0 get_docker_compose_cmd_line)" != *jumpgate* ]] || fail 'old package must not request overlay'
 if (WEB_GATEWAY=invalid get_docker_compose_cmd_line) 2>/dev/null; then fail 'invalid explicit gateway'; fi
+
+(
+  export WEB_GATEWAY=nginx
+  docker() {
+    if [[ "$1 $2" == "image inspect" && "$*" == *org.jumpserver.core.jumpgate-sso* ]]; then
+      [[ "${!#}" == "offline/jms/core:$VERSION" ]] || return 1
+      echo live-v1
+    else
+      command docker "$@"
+    fi
+  }
+  dynamic=$(get_docker_compose_cmd_line)
+  assert_contains "$dynamic" 'compose/core.jumpgate.yml'
+  assert_contains "$dynamic" 'JMS_GATEWAY_DIR=jumpgate'
+  [[ "$(JUMPGATE_SSO_ORIGIN= get_docker_compose_cmd_line)" != *core.jumpgate.yml* ]]
+  [[ "$(CORE_ENABLED=0 get_docker_compose_cmd_line)" != *core.jumpgate.yml* ]]
+  if docker compose version >/dev/null 2>&1; then
+    gen_safe_config >/dev/null
+    ${dynamic} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/dynamic.json"
+    ${cmd} --env-file "$CONFIG_FILE" config --format json >"$JS_CONFIG_DIR/live.json"
+    python3 - "$JS_CONFIG_DIR/dynamic.json" "$JS_CONFIG_DIR/live.json" <<'PY'
+import json, sys
+nginx, gate = [json.load(open(p))['services'] for p in sys.argv[1:]]
+assert nginx['core'] == gate['core']
+for name, service in nginx.items():
+    mounts = [v for v in service.get('volumes', []) if v['target'] == '/run/jumpwaf-sso']
+    if name == 'core':
+        assert len(mounts) == 1 and mounts[0]['read_only']
+    else:
+        assert not mounts, name
+PY
+  fi
+)
+printf 'PASS: live issuer capability keeps the same Core while NGINX has no socket mount\n'
+
+(
+  volume=$(get_config VOLUME_DIR)
+  mkdir -p "$volume/jumpwaf/sso"
+  origin=$(get_config JUMPGATE_SSO_ORIGIN)
+  mount="$volume/jumpwaf/sso:false"
+  cap=live-v1
+  running=sha256:running
+  get_docker_compose_cmd_line() { echo echo; }
+  handoff_gateway_streams() { :; }
+  check_gateway_health() { :; }
+  prepare_web_gateway() { :; }
+  docker() {
+    case "$*" in
+      'image inspect '*org.jumpserver.core.jumpgate-sso*sha256:running) echo "$cap" ;;
+      'inspect '*'.State.Running'*'jms_core') echo "$running" ;;
+      'inspect '*'.Mounts'*'jms_core') echo "$mount" ;;
+      'exec jms_core printenv JMS_JUMPGATE_SSO_ORIGIN') echo "$origin" ;;
+      *) return 1 ;;
+    esac
+  }
+  web_only='up -d --pull never --no-deps web'
+  for WEB_GATEWAY in nginx jumpgate nginx; do
+    assert_eq "$web_only" "$(apply_gateway)"
+  done
+  cap=''
+  assert_contains "$(apply_gateway)" '--wait-timeout 180 core'
+  mount=''
+  assert_eq "$web_only" "$(apply_gateway)"
+  WEB_GATEWAY=jumpgate
+  assert_contains "$(apply_gateway)" '--wait-timeout 180 core'
+  cap=live-v1
+  mount="$volume/jumpwaf/sso:false"
+  assert_contains "$(JUMPGATE_SSO_ORIGIN=https://new.example apply_gateway)" '--wait-timeout 180 core'
+  assert_contains "$(JUMPGATE_SSO_ORIGIN= apply_gateway)" '--wait-timeout 180 core'
+  mount="$volume/jumpwaf/sso:true"
+  assert_contains "$(apply_gateway)" '--wait-timeout 180 core'
+  mount="$volume/wrong/sso:false"
+  assert_contains "$(apply_gateway)" '--wait-timeout 180 core'
+  running=''
+  assert_eq "$web_only" "$(apply_gateway)"
+  rmdir "$volume/jumpwaf/sso" "$volume/jumpwaf"
+)
+printf 'PASS: engine-only switches, old Core, changed origin, disabled SSO, mount drift and stopped Core\n'
 
 (
   export WEB_GATEWAY=nginx
