@@ -33,6 +33,7 @@ for WEB_GATEWAY in nginx jumpgate; do
   # Exercise real preparation without a daemon or root-only chown.
   JMS_WEB_ENGINE="$WEB_GATEWAY" python3 -B - "$CONFIG_DIR" "$VOLUME_DIR" <<'PY'
 import os
+from contextlib import nullcontext
 from pathlib import Path
 import runpy
 import sys
@@ -41,7 +42,10 @@ from unittest.mock import patch
 sys.path.insert(0, "scripts")
 prepare = runpy.run_path("scripts/jumpgate-prepare.py")["main"]
 config, volume = map(Path, sys.argv[1:])
-with patch.dict(prepare.__globals__, SERVICE_ID=os.getgid(), publish_versions=lambda *_: None):
+# Only the installer can assign the container's UID. CI runs as an ordinary
+# user. Keep the actual ownership operations in the root integration run.
+ownership = patch.object(os, "chown") if os.geteuid() else nullcontext()
+with ownership, patch.dict(prepare.__globals__, SERVICE_ID=os.getgid(), publish_versions=lambda *_: None):
     prepare(volume, config, "unused", "443", "server.crt", "server.key", "", "")
     if os.environ["JMS_WEB_ENGINE"] == "jumpgate":
         for name in ("server.crt", "server.key"):
