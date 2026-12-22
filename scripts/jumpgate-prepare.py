@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 
+from gateway_certificates import site_pair
 from gateway_storage import gateway_dir
 
 SERVICE_ID = 65534
@@ -49,28 +50,6 @@ def replace(path, data, mode, gid):
                 tmp.unlink()
 
 
-def certificate_files(certs, cert_name, key_name):
-    for name in (cert_name, key_name):
-        if name and (Path(name).is_absolute() or ".." in Path(name).parts):
-            raise ValueError("certificate paths must be relative to the configured certificate directory")
-    cert = certs/(cert_name or "server.crt")
-    key = certs/(key_name or "server.key")
-    if not cert.exists() and not key.exists() and not cert_name and not key_name:
-        return None
-    if not cert.is_file() or not key.is_file():
-        raise ValueError(f"configured HTTPS certificate or private key is missing under {certs}")
-    for path in (cert, key):
-        if certs.resolve() not in path.resolve().parents:
-            raise ValueError("certificate links must resolve within the mounted certificate directory")
-    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=b"")
-    # This public example ships with a publicly available matching private key.
-    pem = cert.read_text().split("-----END CERTIFICATE-----", 1)[0] + "-----END CERTIFICATE-----"
-    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
-    if digest == "57ade7a26129bef6dd57cb03a00e4a767469b8bded3cae148e163d71676f9d09":
-        return None
-    return cert, key
-
-
 def local_certificate(dest, names):
     generated = dest/"selfsigned"
     if (generated/"server.crt").is_file() and (generated/"server.key").is_file():
@@ -93,9 +72,8 @@ def local_certificate(dest, names):
         return [crt.read_bytes(), key.read_bytes()]
 
 
-def tls_pair(dest, certs, cert_name, key_name, server_names):
-    files = certificate_files(certs, cert_name, key_name)
-    pair = [f.read_bytes() for f in files] if files else local_certificate(dest, server_names)
+def tls_pair(dest, files, server_names):
+    pair = files or local_certificate(dest, server_names)
     revision = hashlib.sha256(pair[0] + b"\0" + pair[1]).hexdigest()
     generation = dest/revision
     directory(generation, 0o750, os.geteuid(), SERVICE_ID)
@@ -264,7 +242,7 @@ def run_probe(args, service, check):
         subprocess.run(["docker", "rm", "-f", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def check_nginx(args, service, config, stage, https, cert, key, jdmc, mode):
+def check_nginx(args, service, config, stage, https, cert, key, jdmc, mode, pair):
     """Test the native entrypoint with a private copy of the site certificate."""
     env = service["environment"]
     if not re.fullmatch(r"[A-Za-z0-9.*_:,\[\] -]*", env.get("SERVER_NAME", "")):
@@ -272,18 +250,10 @@ def check_nginx(args, service, config, stage, https, cert, key, jdmc, mode):
     if not re.fullmatch(r"\d+[kKmMgG]?", env["CLIENT_MAX_BODY_SIZE"]):
         raise ValueError("invalid NGINX CLIENT_MAX_BODY_SIZE")
     if https not in ("", "0"):
-        port = https.rsplit(":", 1)[-1]
-        if not port.isdigit() or not 1 <= int(port) <= 65535:
-            raise ValueError("invalid NGINX HTTPS_PORT")
-        pair = certificate_files(config/"nginx/cert", cert, key)
-        if not pair:
-            raise ValueError("NGINX requires a site-specific TLS certificate and key")
-        for name, src in zip((cert or "server.crt", key or "server.key"), pair):
-            if not re.fullmatch(r"[A-Za-z0-9_./-]+", name):
-                raise ValueError("invalid NGINX certificate filename")
+        for name, data in zip((cert or "server.crt", key or "server.key"), pair):
             copy = stage/"cert"/name
             copy.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            replace(copy, src.read_bytes(), 0o600, 0)
+            replace(copy, data, 0o600, 0)
         args += ["-v", f"{stage}/cert:/etc/nginx/cert:ro"]
     tls = stage/"tls"
     directory(tls, 0o700, 0, 0)
@@ -298,7 +268,7 @@ def check_nginx(args, service, config, stage, https, cert, key, jdmc, mode):
         print(env["JMS_NGINX_STREAMS"])
 
 
-def check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode):
+def check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode, pair):
     # Use the exact Compose environment of Web, without other services' secrets.
     # Never mount a live writable volume, socket, or any Core data in a preflight.
     installer = Path(__file__).resolve().parent.parent
@@ -342,7 +312,7 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
             if value is not None:
                 args.extend(["-e", f"{name}={value}"])
         if nginx:
-            return check_nginx(args, service, config, stage, https, cert, key, jdmc, mode)
+            return check_nginx(args, service, config, stage, https, cert, key, jdmc, mode, pair)
         conf = stage/"config"
         tls = stage/"tls"
         directory(conf, 0o700, SERVICE_ID, SERVICE_ID)
@@ -355,7 +325,7 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
             if path.is_symlink() or path.exists():
                 replace(conf/name, read_regular(path, 4 * 1024 * 1024), 0o640, SERVICE_ID)
         if https and https != "0":
-            tls_pair(tls, config/"nginx/cert", cert, key, server_names)
+            tls_pair(tls, pair, server_names)
         jdmc_certificate(config, tls, jdmc)
         args += ["--read-only", "--cap-drop", "ALL", "--user", "65534:65534",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777", "-v", f"{conf}:/etc/jumpgate/config",
@@ -379,20 +349,32 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
     volume, config = Path(volume), Path(config)
     if not volume.is_absolute() or not config.is_absolute():
         raise ValueError("VOLUME_DIR and CONFIG_DIR must be absolute paths")
+    nginx = os.getenv("JMS_WEB_ENGINE") == "nginx"
+    pair = site_pair(config, https, cert, key, nginx)
+    if nginx and https not in ("", "0") and not pair:
+        raise ValueError("NGINX requires a site-specific TLS certificate and key")
+    if mode == "--check-site":
+        # JDMC requests this before stopping the previous installation. The
+        # target Web image may still be in the offline package at this point.
+        with tempfile.TemporaryDirectory(prefix="jms-jdmc-") as tmp:
+            jdmc_certificate(config, Path(tmp), jdmc)
+        return
     if mode in ("--check", "--render", "--probe"):
-        return check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode)
+        return check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode, pair)
     if not volume.is_dir():
         raise ValueError("VOLUME_DIR must be an existing directory")
     # JDMC enumerates its existing web log tree. Only the new subdirectory
     # belongs to the gateway service; legacy files can have different owners.
     log_root = ensure_tree(volume, "nginx", "data", "logs")
-    if os.getenv("JMS_WEB_ENGINE") == "nginx":
+    # Do not mkdir, chmod or chown through a legacy ACME source link.
+    if not (config/"nginx/cert").is_symlink():
+        ensure_tree(config, "nginx", "cert")
+    if nginx:
         # No gateway policy, key handoff, admin or issuer socket in this mode.
         # The version-matched CE image runs nginx workers as gid 101.
         base = log_root.parent
         data = ensure_tree(volume, "core", "data")
         publish_verification_files(data, base/"public", 101)
-        ensure_tree(config, "nginx", "cert")
         tls = ensure_tree(base, "tls")
         jdmc_certificate(config, tls, jdmc)
         return publish_versions(data, base, image)
@@ -406,14 +388,12 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
         directory(base/name, 0o700, SERVICE_ID, SERVICE_ID)
     tls = base/"tls"
     directory(tls, 0o750, os.geteuid(), SERVICE_ID)
-    nginx = config/"nginx"
-    for source in ("cert", "gm_certs"):
-        ensure_tree(config, "nginx", source)
+    ensure_tree(config, "nginx", "gm_certs")
     lock_fd = os.open(tls/".jdmc.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(lock_fd, "rb+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         if https and https != "0":
-            tls_pair(tls, nginx/"cert", cert, key, server_names)
+            tls_pair(tls, pair, server_names)
         jdmc_certificate(config, tls, jdmc)
 
     publish_versions(data, base, image)
@@ -446,7 +426,7 @@ if __name__ == "__main__":
         if sys.argv[1] == "--restore-policy":
             restore_policy(*sys.argv[2:])
             sys.exit(0)
-        if sys.argv[1] not in ("--check", "--render", "--prepare", "--probe"):
+        if sys.argv[1] not in ("--check", "--check-site", "--render", "--prepare", "--probe"):
             sys.exit("expected --check or --prepare")
         main(*sys.argv[2:], mode=sys.argv[1])
     except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:

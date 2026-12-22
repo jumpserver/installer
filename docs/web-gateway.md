@@ -18,6 +18,18 @@ cd /opt/current/installer
 
 Both commands use the installed image without a pull or a database migration. Switching recreates `jms_web` and disconnects active sessions. An issuer mount change also recreates a running Core. NGINX retains the installer-managed ports and proxy trust, and writes logs under `$VOLUME_DIR/nginx/data/logs/`. JumpGate-only routes, security rules, Workers, tunnels and console access are unavailable. Check the site's access requirements before switching. Engine selection never rolls back a release.
 
+## Site certificates and ACME renewal
+
+Keep the existing `SSL_CERTIFICATE` and `SSL_CERTIFICATE_KEY` settings. Both engines use the site directory under `$CONFIG_DIR/nginx/cert`. It may point to a stable ACME domain directory. Inside the directory, use regular files or relative links whose targets stay inside that mount. For example, `server.crt` can point to `fullchain.cer` and `server.key` to `example.org.key`. The maximum size per file is 256 KiB.
+
+Docker resolves the directory mount when the container starts. Renew by replacing files **inside** that directory. If a client keeps its archive outside the mount, use its installation hook to publish the full chain and key into the site directory. After both files have been installed, run this hook on the Web host.
+
+```sh
+docker exec jms_web nginx -t && docker exec jms_web nginx -s reload
+```
+
+Use the same hook with either engine. Do not edit the generated JumpGate TLS directory. A broken or escaping link, an invalid key pair or an unsupported site layout stops the upgrade before service shutdown. Run `./jmsctl.sh gateway check jumpgate` or `./jmsctl.sh gateway check nginx` after fixing the source.
+
 ## JDMC certificate verification
 
 For `jdmc.host.internal`, NGINX trusts the JDMC node CA and JumpGate pins the callback server certificate. No manual bundle is needed. If either file is missing from a managed pair or the chain fails verification, the NGINX preflight stops before replacing Web. Restore the matching pair from the same node. Keep the private key on JDMC.

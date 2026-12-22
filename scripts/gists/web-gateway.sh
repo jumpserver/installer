@@ -184,6 +184,9 @@ function plan_web_gateway() {
     local issue
     issue=$(gateway_incompatibility) || return 1
     if [[ -n "$issue" ]]; then log_error "$issue"; return 1; fi
+    # JDMC may stop the previous release before the target image is loaded.
+    # Check the actual site files and callback trust without Docker first.
+    gateway_prepare_files --check-site "" || return 1
     return 0
   fi
   check_web_gateway

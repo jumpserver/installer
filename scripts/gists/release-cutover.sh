@@ -73,6 +73,10 @@ function activate_release_gateway() {
   [[ -n "${backup_config_file:-}" && -f "$backup_config_file" ]] || return 1
   RELEASE_POLICY_BACKUP="$backup_config_file.jumpgate"
   if [[ -d "$RELEASE_POLICY_BACKUP" ]]; then RELEASE_POLICY_SAVED=1; fi
+  # Confirm the image starts in isolation, then finish certificate preparation
+  # before changing even the restart policy of a running service.
+  gateway_prepare_files --probe "$(gateway_image)" || return 1
+  prepare_web_gateway || return 1
   RELEASE_RESTORE_ARMED=1
   # Fence the old writers first. Never remove them before gateway readiness.
   local -a ids=()
@@ -87,7 +91,6 @@ function activate_release_gateway() {
   # Preserve the gateway's configured drain interval (including WebSockets).
   docker stop jms_web >/dev/null || return 1
   RELEASE_WEB_CHANGED=1
-  prepare_web_gateway || return 1
   ${cmd} up -d --pull never --no-deps web || return 1
   check_gateway_health "$planned_gateway" || return 1
   log_success "The new EE gateway is healthy. Database migration can proceed."

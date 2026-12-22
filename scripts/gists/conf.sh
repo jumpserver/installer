@@ -325,7 +325,9 @@ function prepare_config() {
   nginx_cert_file="${nginx_cert_dir}/server.crt"
   nginx_key_file="${nginx_cert_dir}/server.key"
   mkdir -p "${nginx_cert_dir}"
-  if [[ ! -f "${nginx_cert_file}" && ! -f "${nginx_key_file}" ]]; then
+  # A broken renewal link must never cause key generation in an ACME directory.
+  if [[ ! -f "${nginx_cert_file}" && ! -f "${nginx_key_file}" &&
+        ! -L "${nginx_cert_file}" && ! -L "${nginx_key_file}" && ! -L "${nginx_cert_dir}" ]]; then
     if ! command -v openssl >/dev/null 2>&1; then
       log_error "$(gettext 'OpenSSL is required to generate the initial Nginx certificate')"
       exit 1

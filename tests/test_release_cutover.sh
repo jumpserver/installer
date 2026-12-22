@@ -90,7 +90,7 @@ verify_previous_release() { export RELEASE_PREVIOUS_DIR=/old RELEASE_PREVIOUS_IM
 get_docker_compose_cmd_line() { echo new_compose; }
 gettext() { echo "$*"; }
 read_from_input() { :; }
-prepare_web_gateway() { :; }
+prepare_web_gateway() { echo prepare >> "$calls"; [[ "${broken_pair:-0}" == 0 ]]; }
 new_compose() { echo "new $*" >> "$calls"; }
 check_gateway_health() { return 1; }
 live_gateway() { echo jumpgate; }
@@ -100,11 +100,18 @@ wait_container_healthy() { echo "healthy $1" >> "$calls"; }
 backup_config_file="$case_dir/backup"
 cp "$CONFIG_FILE" "$backup_config_file"
 : > "$calls"
+if broken_pair=1 activate_release_gateway "$old"; then fail 'certificate preparation failure ignored'; fi
+assert_eq 0 "$RELEASE_RESTORE_ARMED"
+assert_eq $'--probe qa/web\nprepare' "$(grep -Ev '^docker (inspect|ps) ' "$calls")"
+printf 'PASS: certificate preparation failure leaves restart policies and all containers untouched\n'
+: > "$calls"
 if activate_release_gateway "$old"; then fail 'unhealthy gateway'; fi
 assert_eq 1 "$RELEASE_RESTORE_ARMED"
 assert_eq "$core on-failure:4 $worker unless-stopped" "${RELEASE_RUNNING[*]}"
 restore_previous_release >/dev/null
-assert_eq "docker update --restart=no $core $worker
+assert_eq "--probe qa/web
+prepare
+docker update --restart=no $core $worker
 docker stop $core $worker
 docker stop jms_web
 new up -d --pull never --no-deps web
