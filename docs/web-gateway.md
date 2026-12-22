@@ -18,6 +18,14 @@ cd /opt/current/installer
 
 Both commands use the installed image without a pull or a database migration. Switching recreates `jms_web` and disconnects active sessions. An issuer mount change also recreates a running Core. NGINX retains the installer-managed ports and proxy trust, and writes logs under `$VOLUME_DIR/nginx/data/logs/`. JumpGate-only routes, security rules, Workers, tunnels and console access are unavailable. Check the site's access requirements before switching. Engine selection never rolls back a release.
 
+## TLCP on the Enterprise HTTPS listener
+
+Keep the existing `HTTPS_PORT`, `SSL_CERTIFICATE`, `SSL_CERTIFICATE_KEY` and renewal links. With `WEB_GATEWAY=jumpgate`, HTTPS and TLCP 1.1 share the site port. No new port is published. The EE package includes the private Tongsuo libraries. Community Edition and the NGINX engine retain their original HTTPS behavior.
+
+- For a site managed by JDMC, upload both SM2 pairs in the certificate page. An existing installation keeps the four files under `$CONFIG_DIR/nginx/gm_certs/`. The signing chain and key are `server.crt` and `server.key`. The encryption chain and key are `server_enc.chain.crt` and `server_enc.key`. Renew linked files at their source, then run `docker exec jms_web nginx -t && docker exec jms_web nginx -s reload`. These commands validate and reload the active gateway.
+- For a policy managed in JumpGate, import and publish under Listeners and certificates. Preserve the configuration, the certificate store and the TLS directory on upgrade. Do not set both sources. When JDMC owns a pair, the console displays the active certificates read-only.
+- No GM files or the exact legacy example pair leave TLCP inactive. Incomplete, mixed, expired or mismatched credentials stop migration. The installer validates the actual candidate Web image before stopping services. This check may load the Web archive from the offline installer. Run `./jmsctl.sh gateway check` before a maintenance window. NGINX cannot serve TLCP. Back up and remove the managed source from the deployment before deliberately switching to HTTPS only. Restore the matching sources before switching back.
+
 ## Site certificates and ACME renewal
 
 Keep the existing `SSL_CERTIFICATE` and `SSL_CERTIFICATE_KEY` settings. Both engines use the site directory under `$CONFIG_DIR/nginx/cert`. It may point to a stable ACME domain directory. Inside the directory, use regular files or relative links whose targets stay inside that mount. For example, `server.crt` can point to `fullchain.cer` and `server.key` to `example.org.key`. The maximum size per file is 256 KiB.
@@ -60,7 +68,7 @@ Unpack each version in a separate directory. Keep the previous installer at `/op
 Set the host's `config.txt` before upgrading. The default path is `/opt/jumpserver/config/config.txt`. Confirm the existing `HTTP_PORT`, `HTTPS_PORT`, `SSL_CERTIFICATE` and `SSL_CERTIFICATE_KEY`. Keep the certificate and key under `nginx/cert`. A missing configured pair stops activation. A bundled example key is replaced by a locally generated identity for JumpGate. On a fresh EE installation, the installer generates a unique self-signed certificate for localhost and the IPv4 and IPv6 loopback addresses. Upgrades preserve existing certificate and key files. Supply your own trusted certificate for user traffic.
 
 - When `USE_LB=0`, set `JUMPGATE_TRUSTED_PROXIES` to the actual immediate proxy CIDRs, for example `192.0.2.10/32,192.0.2.11/32`. Restrict network access to those load balancers. Avoid a catch-all network. With `USE_LB=1`, the gateway uses the direct peer.
-- Resolve missing proxy trust, legacy basic authentication, GM/T certificates, custom Web mounts and the Python 3.8+ prerequisite before upgrading. Incompatible settings stop the upgrade. Review custom NGINX directives and TCP entry points separately.
+- Resolve missing proxy trust, legacy basic authentication, incomplete GM/T certificate pairs, custom Web mounts and the Python 3.8+ prerequisite before upgrading. Incompatible settings stop the upgrade. Review custom NGINX directives and TCP entry points separately.
 - Schedule a maintenance window and drain active sessions. Recreating Web interrupts WebSockets and TCP connections and clears UDP sessions. JDMC still controls the handoff and writes in independent-data HA.
 
 For EE gateway upgrades, a failed database backup stops unattended upgrades, including JDMC. An empty answer or timeout also stops the upgrade. JDMC and virtual app files are updated only after the backup step has been accepted. Fix the backup first. If you have already verified an external restore point, you can explicitly confirm the prompt or use the existing `SKIP_BACKUP_DB=1` option.

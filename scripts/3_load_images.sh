@@ -10,7 +10,7 @@ IMAGE_DIR="images"
 function load_image_files() {
   local load_failed=0 alternate_id installed_id is_gateway checksum
 
-  images=$(get_images)
+  if [[ "${1:-}" == --gateway-only ]]; then images=$(gateway_image); else images=$(get_images); fi
   for image in ${images}; do
     filename=$(basename "${image}").zst
     filename_windows=${filename/:/_}
@@ -110,5 +110,14 @@ function main() {
 }
 
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
-  main "$@"
+  if [[ "${1:-}" == --gateway-only ]]; then
+    gateway_enabled || exit 1
+    if [[ -d "$IMAGE_DIR" && -n "$(find "$IMAGE_DIR" -type f -name '*.zst' -print -quit)" ]]; then
+      load_image_files --gateway-only
+    elif ! docker image inspect "$(gateway_image)" >/dev/null 2>&1; then
+      docker pull "$(gateway_image)"
+    fi
+  else
+    main "$@"
+  fi
 fi

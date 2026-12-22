@@ -21,6 +21,7 @@ services:
       - /tmp:rw,nosuid,nodev,mode=1777
     environment:
       JMS_WEB_ENGINE: jumpgate
+      JUMPGATE_TLCP_DIR: /var/lib/jumpgate/tls/tlcp
       TZ: ${TZ:-Asia/Shanghai}
       HTTP_PORT: ${HTTP_PORT:-0}
       HTTPS_PORT: ${HTTPS_PORT:-0}

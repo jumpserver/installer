@@ -18,6 +18,14 @@ cd /opt/current/installer
 
 两种方式均使用本地镜像，无需拉取镜像或迁移数据库。切换会重建 `jms_web`，已有会话会断开。单点登录签发套接字的挂载变化时还会重建运行中的 Core。NGINX 保留安装器管理的端口和可信代理，日志写入 `$VOLUME_DIR/nginx/data/logs/`。JumpGate 专属路由、防护策略、Worker、隧道和控制台均不可用，切换前请核对访问控制要求。
 
+## 企业版国密双证书
+
+保留现有 `HTTPS_PORT`、`SSL_CERTIFICATE`、`SSL_CERTIFICATE_KEY` 和自动续期软链接。选择 `WEB_GATEWAY=jumpgate` 时，普通 HTTPS 与 TLCP 1.1 共用站点端口，不新增端口。企业版 Web 镜像自带私有铜锁运行库。社区版和 NGINX 模式沿用原来的 HTTPS 能力。
+
+- 由 JDMC 管理时，在证书管理页面一起上传两组 SM2 证书和私钥。旧版继续使用 `$CONFIG_DIR/nginx/gm_certs/` 下的签名证书链 `server.crt`、签名私钥 `server.key`、加密证书链 `server_enc.chain.crt`、加密私钥 `server_enc.key`。软链接由续期工具维护。更新后执行 `docker exec jms_web nginx -t && docker exec jms_web nginx -s reload` 校验并重载当前引擎。
+- 由 JumpGate 管理时，在「监听与证书」导入双证书并发布。升级需保留原网关的配置、证书存储和 TLS 目录。两种管理方式互斥。JDMC 托管后，JumpGate 显示活动证书的域名、有效期和指纹，轮换由 JDMC 完成。
+- 未放置国密文件或仅有旧版整套示例证书时，默认关闭 TLCP。缺件、混用示例证书、过期、密钥不匹配会中止升级。停服前，安装器会按需从离线包加载目标 Web 镜像并验证候选证书。维护前可执行 `./jmsctl.sh gateway check`。NGINX 无法接收 TLCP。确认仅需普通 HTTPS 时，先备份并移出托管的国密源文件，再显式切换到 NGINX。切回时恢复原文件。
+
 ## JDMC 证书校验
 
 访问 `jdmc.host.internal` 时，NGINX 信任 JDMC 节点 CA，JumpGate 核对回调服务证书。默认无需手工拼接证书。若托管的证书缺少其中一张或证书链校验失败，NGINX 预检会在替换 Web 前停止。请恢复同一节点上配套的证书，私钥仅保留在 JDMC。
@@ -49,7 +57,7 @@ cd /opt/current/installer
 
 - 核对 `HTTP_PORT`、`HTTPS_PORT`、`SSL_CERTIFICATE` 和 `SSL_CERTIFICATE_KEY`。证书和私钥仍放在配置目录下的 `nginx/cert`。指定的证书或密钥缺失时预检会停止。检测到随包示例密钥时，JumpGate 会生成本机独立证书。正式使用前请换成用户信任的证书。
 - 设置 `USE_LB=0` 时，将直接连接网关的负载均衡器地址写入 `JUMPGATE_TRUSTED_PROXIES`，例如 `192.0.2.10/32,192.0.2.11/32`。限制入口只接受这些负载均衡器的流量，避免信任整个网络。`USE_LB=1` 使用直接连接方地址。
-- 未配置负载均衡器可信网段、仍在使用旧版基础认证或国密证书、发现不兼容的 Web 挂载、缺少 Python 3.8 及以上版本时，预检会中止升级。原 NGINX 自定义指令和 TCP 端口需单独核对。
+- 未配置负载均衡器可信网段、仍在使用旧版基础认证或国密证书不完整、发现不兼容的 Web 挂载、缺少 Python 3.8 及以上版本时，预检会中止升级。原 NGINX 自定义指令和 TCP 端口需单独核对。
 - 在维护窗口操作。重建 Web 会断开经过它的 WebSocket 和 TCP 会话，并清空 UDP 会话。请先确认没有正在进行的资产操作。独立数据高可用节点仍由 JDMC 控制切换和写入。
 
 升级带双引擎的企业版时，数据库备份失败会停止无人值守升级，包括 JDMC 发起的升级。交互时直接回车或等待超时也会停止。只有通过备份步骤后，安装器才会更新 JDMC 和虚拟应用资源。请先恢复备份能力。已核验外部备份可恢复时，可以明确确认继续，或沿用 `SKIP_BACKUP_DB=1`。

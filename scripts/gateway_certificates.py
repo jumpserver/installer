@@ -102,3 +102,36 @@ def site_pair(config, https, cert_name, key_name, nginx):
     if digest == "57ade7a26129bef6dd57cb03a00e4a767469b8bded3cae148e163d71676f9d09":
         return None
     return pair
+
+# Legacy JDMC names on the host, stable role-specific names in the private mount.
+GM_FILES = ("server.crt", "server.key", "server_enc.chain.crt", "server_enc.key")
+TLCP_FILES = ("sign.crt", "sign.key", "enc.crt", "enc.key")
+# The old, dormant GMSSL demo identity. Never enable the test credentials.
+EXAMPLE_LEAVES = (
+    "63461a5e8c43e5e8a342bd1e77a4a8711616dfc05fa7e692353e34a93f02cccc",
+    "e05e8c4e762fcfb93833466d2efab68a73b182a8cc3d46dafa047c048b12eb77",
+)
+
+
+def gm_bundle(config):
+    directory = config / "nginx/gm_certs"
+    if directory.is_symlink():
+        raise ValueError("expected a real GM certificate directory")
+    if not any(os.path.lexists(directory / name) for name in GM_FILES):
+        return None
+    fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        files = tuple(read_site_file(fd, name) for name in GM_FILES)
+    finally:
+        os.close(fd)
+    if not all(files):
+        raise ValueError("TLCP needs four nonempty certificate and key files")
+    examples = []
+    for chain, digest in zip(files[::2], EXAMPLE_LEAVES):
+        leaf = chain.split(b"-----END CERTIFICATE-----", 1)[0] + b"-----END CERTIFICATE-----"
+        examples.append(hashlib.sha256(ssl.PEM_cert_to_DER_cert(leaf.decode("ascii"))).hexdigest() == digest)
+    if all(examples):
+        return None
+    if any(examples):
+        raise ValueError("cannot mix GM demo and site certificates")
+    return files
