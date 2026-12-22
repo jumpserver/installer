@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from gateway_certificates import site_pair
+from gateway_certificates import gm_bundle, site_pair, TLCP_FILES
 from gateway_storage import gateway_dir
 
 SERVICE_ID = 65534
@@ -92,6 +92,60 @@ def tls_pair(dest, files, server_names):
             pointer = Path(tmp)/name
             pointer.symlink_to(revision)
             os.replace(pointer, dest/name)
+
+
+def publish_tlcp(dest, bundle):
+    """One immutable generation and one pointer for both roles, also used by JDMC."""
+    revision = hashlib.sha256(b"\0".join(bundle)).hexdigest()
+    link = dest/"tlcp"
+    if os.path.lexists(link) and (not link.is_symlink() or not re.fullmatch("[a-f0-9]{64}", os.readlink(link))):
+        raise ValueError("unexpected TLCP certificate pointer")
+    generation = dest/revision
+    if os.path.lexists(generation):
+        if generation.is_symlink() or not generation.is_dir():
+            raise ValueError("invalid TLCP generation")
+        for name, data in zip(TLCP_FILES, bundle):
+            if read_regular(generation/name, 256 * 1024) != data:
+                raise ValueError("TLCP generation no longer matches its source")
+    else:
+        with tempfile.TemporaryDirectory(dir=dest) as tmp:
+            stage = Path(tmp)/"identity"
+            directory(stage, 0o750, os.geteuid(), SERVICE_ID)
+            for name, data in zip(TLCP_FILES, bundle):
+                replace(stage/name, data, 0o640, SERVICE_ID)
+            os.rename(stage, generation)
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        pointer = Path(tmp)/"tlcp"
+        pointer.symlink_to(revision)
+        os.replace(pointer, link)
+
+
+def validate_tlcp_image(image, bundle, pair, server_names):
+    """Use the exact candidate bytes and the target image before publishing a link."""
+    label = subprocess.check_output(["docker", "image", "inspect", "-f",
+        '{{index .Config.Labels "org.jumpserver.gateway.tlcp"}}', image], text=True).strip()
+    if label != "1":
+        raise ValueError("the selected Web image does not support TLCP")
+    with tempfile.TemporaryDirectory(prefix="jms-tlcp-") as tmp:
+        stage = Path(tmp)
+        directory(stage, 0o750, os.geteuid(), SERVICE_ID)
+        tls_pair(stage, pair, server_names)
+        publish_tlcp(stage, bundle)
+        replace(stage/"check.toml", b"""[listener]
+bind = "127.0.0.1:443"
+tls_cert = "/check/server.crt"
+tls_key = "/check/server.key"
+[[routes]]
+id = "probe"
+host = "*"
+path_prefix = "/"
+response = { status = 204 }
+""", 0o640, SERVICE_ID)
+        subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                        "--read-only", "--cap-drop", "ALL", "--user", "65534:65534",
+                        "--security-opt", "no-new-privileges", "-v", f"{stage}:/check:ro",
+                        "-e", "JUMPGATE_TLCP_DIR=/check/tlcp", "--entrypoint", "/usr/local/bin/jumpgate",
+                        image, "check", "/check/check.toml"], check=True, timeout=40, stdout=subprocess.DEVNULL)
 
 
 def jdmc_certificate(config, tls, override):
@@ -268,7 +322,7 @@ def check_nginx(args, service, config, stage, https, cert, key, jdmc, mode, pair
         print(env["JMS_NGINX_STREAMS"])
 
 
-def check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode, pair):
+def check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode, pair, bundle=None):
     # Use the exact Compose environment of Web, without other services' secrets.
     # Never mount a live writable volume, socket, or any Core data in a preflight.
     installer = Path(__file__).resolve().parent.parent
@@ -326,6 +380,15 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
                 replace(conf/name, read_regular(path, 4 * 1024 * 1024), 0o640, SERVICE_ID)
         if https and https != "0":
             tls_pair(tls, pair, server_names)
+        if bundle:
+            publish_tlcp(tls, bundle)
+        # Console-imported identities have immutable paths in the state volume.
+        # Keep that store read-only, including when the parent is probe tmpfs.
+        store = active.parent/"state/certificates"
+        if store.parent.is_symlink() or store.is_symlink():
+            raise ValueError("invalid certificate store")
+        if store.is_dir():
+            args += ["-v", f"{store}:/var/lib/jumpgate/certificates:ro"]
         jdmc_certificate(config, tls, jdmc)
         args += ["--read-only", "--cap-drop", "ALL", "--user", "65534:65534",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777", "-v", f"{conf}:/etc/jumpgate/config",
@@ -353,14 +416,27 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
     pair = site_pair(config, https, cert, key, nginx)
     if nginx and https not in ("", "0") and not pair:
         raise ValueError("NGINX requires a site-specific TLS certificate and key")
+    bundle = gm_bundle(config)
+    if bundle and (nginx or https in ("", "0")):
+        raise ValueError("GM/T certificates require JumpGate with HTTPS enabled")
+    if not bundle and not nginx and os.path.lexists(gateway_dir(volume)/"tls/tlcp"):
+        raise ValueError("managed GM/T source files are missing; restore them before upgrading")
     if mode == "--check-site":
         # JDMC requests this before stopping the previous installation. The
         # target Web image may still be in the offline package at this point.
         with tempfile.TemporaryDirectory(prefix="jms-jdmc-") as tmp:
             jdmc_certificate(config, Path(tmp), jdmc)
+        # A console import may reference an immutable generation even when
+        # the deployment has never provisioned a GM/T certificate bundle.
+        active = gateway_dir(volume)/"config/gateway.toml"
+        if not nginx and (bundle or (os.path.lexists(active) and
+                b"tlcp" in read_regular(active, 4 * 1024 * 1024))):
+            print("tlcp")
         return
+    if bundle and mode != "--render":
+        validate_tlcp_image(image, bundle, pair, server_names)
     if mode in ("--check", "--render", "--probe"):
-        return check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode, pair)
+        return check_migration(volume, config, image, https, cert, key, jdmc, server_names, mode, pair, bundle)
     if not volume.is_dir():
         raise ValueError("VOLUME_DIR must be an existing directory")
     # JDMC enumerates its existing web log tree. Only the new subdirectory
@@ -394,6 +470,8 @@ def main(volume, config, image, https, cert, key, jdmc, server_names, mode="--pr
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         if https and https != "0":
             tls_pair(tls, pair, server_names)
+        if bundle:
+            publish_tlcp(tls, bundle)
         jdmc_certificate(config, tls, jdmc)
 
     publish_versions(data, base, image)

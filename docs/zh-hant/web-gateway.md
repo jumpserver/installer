@@ -18,6 +18,14 @@ cd /opt/current/installer
 
 兩種方式都使用本機映像檔，無須下載或遷移資料庫。切換會重建 `jms_web`，現有連線會中斷。單一登入簽發通訊端掛載變更時，還會重建執行中的 Core。NGINX 保留安裝程式管理的連接埠和信任的代理伺服器，記錄寫入 `$VOLUME_DIR/nginx/data/logs/`。JumpGate 專屬路由、防護原則、Worker、通道和控制台均無法使用，切換前請確認存取控制需求。
 
+## 企業版國密雙憑證
+
+保留原有 `HTTPS_PORT`、`SSL_CERTIFICATE`、`SSL_CERTIFICATE_KEY` 與續期符號連結。`WEB_GATEWAY=jumpgate` 可在同一連接埠提供普通 HTTPS 與 TLCP 1.1。社群版和 NGINX 維持原有 HTTPS 行為。
+
+- 使用 JDMC 時一次上傳兩組 SM2 憑證及私鑰。沿用 `$CONFIG_DIR/nginx/gm_certs/` 的簽章憑證鏈 `server.crt`、簽章私鑰 `server.key`、加密憑證鏈 `server_enc.chain.crt` 與加密私鑰 `server_enc.key`。更新連結來源後執行 `docker exec jms_web nginx -t && docker exec jms_web nginx -s reload`。
+- 也可透過 JumpGate 的監聽與憑證頁面匯入並發佈。升級需保留設定、憑證儲存和 TLS 目錄。兩種管理方式互斥，JDMC 管理時 JumpGate 僅顯示狀態。
+- 缺少整套檔案或只有舊版完整範例時不啟用 TLCP。預檢會在停機前載入目標映像，拒絕不完整、混用、過期或不匹配的憑證。請先執行 `./jmsctl.sh gateway check`。NGINX 無法提供 TLCP。決定只使用 HTTPS 時，請先備份並移出託管的國密來源檔案，切回時還原。
+
 ## JDMC 憑證驗證
 
 連線至 `jdmc.host.internal` 時，NGINX 信任 JDMC 節點 CA，JumpGate 核對回呼服務憑證。預設無須手動合併憑證。若受管理的憑證缺少其中一張或憑證鏈驗證失敗，NGINX 預先檢查會在替換 Web 前停止。請還原同一節點上配套的憑證，私密金鑰僅保留在 JDMC。
@@ -49,7 +57,7 @@ cd /opt/current/installer
 
 - 核對 `HTTP_PORT`、`HTTPS_PORT`、`SSL_CERTIFICATE` 和 `SSL_CERTIFICATE_KEY`。證書和私鑰仍放在配置目錄下的 `nginx/cert`。指定的證書或金鑰缺失時預檢會停止。檢測到隨包示例金鑰時，JumpGate 會生成本機獨立證書。正式使用前請換成使用者信任的證書。
 - 設定 `USE_LB=0` 時，將直接連線閘道器的負載均衡器地址寫入 `JUMPGATE_TRUSTED_PROXIES`，例如 `192.0.2.10/32,192.0.2.11/32`。限制入口只接受這些負載均衡器的流量，避免信任整個網路。`USE_LB=1` 使用直接連線方地址。
-- 未設定負載平衡器信任網段、仍在使用舊版基本驗證或國密憑證、發現不相容的 Web 掛載或缺少 Python 3.8 以上版本時，預檢會中止升級。原 NGINX 自訂指令和 TCP 連接埠需另行確認。
+- 未設定負載平衡器信任網段、仍在使用舊版基本驗證或國密憑證不完整、發現不相容的 Web 掛載或缺少 Python 3.8 以上版本時，預檢會中止升級。原 NGINX 自訂指令和 TCP 連接埠需另行確認。
 - 在維護時段操作。重建 Web 會中斷經過它的 WebSocket 和 TCP 連線，並清空 UDP 工作階段。請先確認沒有正在進行的資產操作。獨立資料高可用節點仍由 JDMC 控制切換和寫入。
 
 升級雙引擎企業版時，資料庫備份失敗會停止無人值守升級，包括 JDMC 發起的升級。互動時直接按 Enter 或等待逾時也會停止。只有通過備份步驟後，安裝程式才會更新 JDMC 和虛擬應用程式資源。請先恢復備份能力。已驗證外部備份可還原時，可以明確確認繼續，或沿用 `SKIP_BACKUP_DB=1`。

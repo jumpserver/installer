@@ -64,8 +64,6 @@ function gateway_incompatibility() {
     echo 'USE_LB=0 requires explicit JUMPGATE_TRUSTED_PROXIES CIDRs'
   elif [[ -n "$(get_config_or_env BASIC_AUTH_PASSWORD)" ]]; then
     echo 'legacy BASIC_AUTH_PASSWORD requires review'
-  elif [[ -d "$CONFIG_DIR/nginx/gm_certs" && -n "$(find "$CONFIG_DIR/nginx/gm_certs" -mindepth 1 -not -name .gitkeep -print -quit)" ]]; then
-    echo 'GM/T certificates require a compatible TLS terminator'
   elif ! command -v python3 >/dev/null || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))'; then
     echo 'Python 3.8 or later is required'
   fi
@@ -151,6 +149,11 @@ function check_web_gateway() {
     log_error "This EE release needs a gateway image with managed TCP/UDP listeners"
     return 1
   fi
+  if [[ "${JUMPGATE_TLCP_BUNDLED:-0}" == 1 ]] &&
+      [[ "$(docker image inspect -f '{{index .Config.Labels "org.jumpserver.gateway.tlcp"}}' "$image")" != 1 ]]; then
+    log_error "This EE release requires a TLCP-capable gateway image"
+    return 1
+  fi
   gateway_prepare_files --check "$image" || {
     log_error "Web gateway preflight failed. Existing configuration and active services were not changed."
     return 1
@@ -186,7 +189,13 @@ function plan_web_gateway() {
     if [[ -n "$issue" ]]; then log_error "$issue"; return 1; fi
     # JDMC may stop the previous release before the target image is loaded.
     # Check the actual site files and callback trust without Docker first.
-    gateway_prepare_files --check-site "" || return 1
+    local site
+    site=$(gateway_prepare_files --check-site "") || return 1
+    if [[ "$site" == tlcp ]]; then
+      # Validate real SM2 material in the target engine before JDMC stops anything.
+      bash "$SCRIPT_DIR/3_load_images.sh" --gateway-only || return 1
+      check_web_gateway || return 1
+    fi
     return 0
   fi
   check_web_gateway
