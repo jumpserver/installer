@@ -113,6 +113,11 @@ function start_applications() {
   fi
   compose_cmd=$(get_docker_compose_cmd_line) || return 1
   if [[ -z "$service" || "$service" == web ]]; then
+    # A port handoff can stop Web or recreate a receiver before Compose up.
+    if [[ "${gateway_prepared:-0}" != 1 ]] && gateway_enabled; then
+      prepare_web_gateway || return 1
+      gateway_prepared=1
+    fi
     handoff_gateway_streams "$compose_cmd" || return 1
   fi
   if [[ -n "$service" ]]; then
