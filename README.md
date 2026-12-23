@@ -137,9 +137,8 @@ Run `sudo ./jmsctl.sh <command>` from the installer directory. To manage only JD
 | `prepare [service ...]` | Prepare directories, permissions, and keys without starting services |
 | `prepare --containers <name ...>` | Prepare stopped containers using their installed images |
 | `load_image` | Load images from the offline image directory |
-| `backup_db` | Back up the database |
-| `backup_no_audit` | Back up the database without audit tables |
-| `backup_audit` | Back up only audit tables |
+| `backup` | Back up the configuration file and the entire database |
+| `backup_db` | Back up the entire database, including audit data |
 | `restore_db [file]` | Restore the database from a backup file |
 | `tail [service]` | Follow logs for all services or one service |
 | `raw <compose args...>` | Run the generated `docker compose` command directly |
