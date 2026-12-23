@@ -137,9 +137,8 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `prepare [服務 ...]` | 只準備目錄、權限和金鑰，不啟動服務 |
 | `prepare --containers <容器名稱 ...>` | 使用已安裝的鏡像準備已停止的容器 |
 | `load_image` | 從離線鏡像目錄載入鏡像 |
-| `backup_db` | 備份資料庫 |
-| `backup_no_audit` | 備份資料庫但不包含稽核表 |
-| `backup_audit` | 僅備份稽核表 |
+| `backup` | 備份設定檔和整個資料庫 |
+| `backup_db` | 完整備份資料庫，包含稽核資料 |
 | `restore_db [檔案]` | 從備份檔案還原資料庫 |
 | `tail [服務]` | 查看全部服務或單一服務的日誌 |
 | `raw <compose 參數...>` | 直接執行安裝器產生的 `docker compose` 命令 |
