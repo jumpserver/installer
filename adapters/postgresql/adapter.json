@@ -1,0 +1,9 @@
+{
+  "api_version": 1,
+  "engine": "postgresql",
+  "product": "postgresql",
+  "default_port": 5432,
+  "images": ["postgres:18.7-trixie", "postgres:16.15-bookworm"],
+  "capabilities": ["check", "backup", "verify", "restore", "tls"],
+  "formats": ["postgres_custom", "postgres_sql"]
+}

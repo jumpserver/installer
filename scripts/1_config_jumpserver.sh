@@ -80,6 +80,7 @@ function set_external_db() {
     return 1
   fi
   db_port=$(get_config DB_PORT)
+  [[ -n "$db_port" ]] || db_port=$(dbctl values port "$db_engine" 2>/dev/null) || db_port=''
   read_from_input db_port "$(gettext 'Please enter DB server port')" "" "${db_port}"
   db_name=$(get_config DB_NAME)
   read_from_input db_name "$(gettext 'Please enter DB database name')" "" "${db_name}"
@@ -178,10 +179,7 @@ function set_db() {
         set_internal_db "postgresql" "postgresql" "5432" "postgres"
       fi
       ;;
-    *)
-      echo "$(gettext 'Invalid DB Engine selection')"
-      exit 1
-      ;;
+    *) set_external_db "$db_engine" ;;
   esac
 }
 

@@ -52,7 +52,7 @@ docker() {
     'load ')
       case "${load_result}" in
         fail) return 1 ;;
-        success) installed_db_image=$(get_db_images) ;;
+        success) installed_db_image=$selected_db_image ;;
         missing) ;;
       esac
       ;;
@@ -72,7 +72,7 @@ assert_no_db_image_operations() {
 
 for db_image in mariadb:10.6 mysql:8.0; do
   set_config DB_IMAGE "${db_image}"
-  assert_eq "${db_image}" "$(get_db_images)" 'backup and restore must still resolve their client image'
+  assert_eq '' "$(get_db_images)" 'skipping backup needs no client images'
   : >"${docker_calls}"
   if ! main >"${test_dir}/load.log"; then
     cat "${test_dir}/load.log"
@@ -104,24 +104,20 @@ assert_db_image_required() {
 }
 
 unset SKIP_BACKUP_DB
-assert_db_image_required mariadb:10.6
-export SKIP_BACKUP_DB=0
-assert_db_image_required mariadb:10.6
-
-# Upgrades tolerate only the external MySQL backup image. The normal loader
-# above stays strict, and an explicitly skipped backup still omits the image.
-export ALLOW_MISSING_DB_IMAGE=1
+: >"$docker_calls"
+main >"${test_dir}/load.log"
+if grep -q '^pull ' "$docker_calls"; then fail 'offline load pulled a client'; fi
+export ALLOW_MISSING_DB_IMAGE=1 SKIP_BACKUP_DB=0
+(
+  dbctl() { return 1; }
+  : >"$docker_calls"
+  main >/dev/null
+  IMAGE_DIR="$test_dir/no-offline-images" main >/dev/null
+  assert_no_db_image_operations
+  assert_contains "$(cat "$docker_calls")" "core:$VERSION"
+)
 for selected_db_image in mariadb:10.6 mysql:8.0; do
   set_config DB_IMAGE "${selected_db_image}"
-  unset SKIP_BACKUP_DB
-  main >"${test_dir}/load.log"
-  assert_contains "$(cat "${test_dir}/load.log")" 'WARNING: Docker image not found'
-  assert_contains "$(cat "${test_dir}/load.log")" 'continuing to the backup step'
-
-  export SKIP_BACKUP_DB=0
-  main >"${test_dir}/load.log"
-  assert_contains "$(cat "${test_dir}/load.log")" 'WARNING: Docker image not found'
-
   for installed_db_image in "${selected_db_image}" "jumpserver/${selected_db_image}"; do
     main >"${test_dir}/load.log"
     assert_eq "${selected_db_image}" "${installed_db_image}" 'legacy client tags must remain usable'
@@ -150,10 +146,10 @@ for selected_db_image in mariadb:10.6 mysql:8.0; do
   load_result=fail
   rm "${IMAGE_DIR}/${selected_db_image}.zst" "${IMAGE_DIR}/${selected_db_image}.sha256"
 done
-printf 'PASS: upgrades warn for unavailable external MySQL clients and still use local or packaged clients\n'
+printf 'PASS: offline loading accepts missing clients and reuses local or supplied archives\n'
 
 IMAGE_DIR="${test_dir}/no-offline-images"
-fail_pull_image=$(get_db_images)
+fail_pull_image=mysql:8.0
 main >"${test_dir}/pull.log" 2>&1
 assert_contains "$(cat "${test_dir}/pull.log")" "WARNING: Failed to pull Docker image: ${fail_pull_image}"
 fail_pull_image="jumpserver/core:${VERSION}"
@@ -187,11 +183,11 @@ printf 'PASS: internal MySQL/PostgreSQL databases and missing hosts retain requi
 main >"${test_dir}/load.log"
 assert_no_db_image_operations
 unset SKIP_BACKUP_DB
+ALLOW_MISSING_DB_IMAGE=0 main >"${test_dir}/load.log"
+if grep -q '^pull ' "$docker_calls"; then fail 'offline load pulled a client'; fi
+installed_db_image=postgres:16.15-bookworm
 main >"${test_dir}/load.log"
-assert_contains "$(cat "${test_dir}/load.log")" 'WARNING: Docker image not found'
-assert_contains "$(cat "${test_dir}/load.log")" 'continuing to the backup step'
-installed_db_image=postgres:18.7-trixie
-main >"${test_dir}/load.log"
+assert_contains "$(cat "${test_dir}/load.log")" "$installed_db_image"
 if [[ "$(cat "${test_dir}/load.log")" == *WARNING* ]]; then
   fail 'an existing external PostgreSQL client must be reused without an archive'
 fi
@@ -220,3 +216,27 @@ if main >"${test_dir}/load.log"; then
 fi
 assert_contains "$(cat "${test_dir}/load.log")" "Docker image not found: ${IMAGE_DIR}/core:${VERSION}.zst"
 printf 'PASS: legacy external MySQL is supported and missing application images remain fatal\n'
+
+# An empty directory alone is not an offline package.
+IMAGE_DIR="${test_dir}/empty-offline"
+mkdir -p "$IMAGE_DIR"
+: >"$docker_calls"
+main >/dev/null
+assert_contains "$(cat "$docker_calls")" 'pull -q'
+: >"$docker_calls"
+if OFFLINE_INSTALL=1 main >/dev/null; then fail 'empty offline package accepted'; fi
+if grep -q '^pull ' "$docker_calls"; then fail 'empty offline package attempted a pull'; fi
+unset SKIP_BACKUP_DB
+set_config DB_ENGINE mysql
+set_config DB_HOST external
+set_config DB_IMAGE mysql:8.0
+assert_contains "$(get_images)" 'mariadb:10.6'
+assert_contains "$(get_images)" 'mysql:8.0'
+for engine in mysql postgresql; do
+  set_config DB_ENGINE "$engine"
+  manifest=$(get_offline_image_manifest)
+  if grep -Eq $'\t(mysql|mariadb|postgres):' <<<"$manifest"; then
+    fail "unexpected client image for external $engine"
+  fi
+done
+printf 'PASS: an external database adds no client images to the offline manifest\n'

@@ -23,7 +23,7 @@ postgresql_upgrade_start_guard() {
 }
 
 upgrade_internal_postgresql() {
-  local version container policy running retries service cmd
+  local version container policy running retries service cmd phase=
   local -a names=() services=()
   postgresql_upgrade_is_internal || return 0
   PG18_DATA="$(get_config VOLUME_DIR)/postgresql/data"
@@ -39,10 +39,17 @@ upgrade_internal_postgresql() {
   exec 201>"${PG18_WORK}/upgrade.lock"
   flock -n 201 || { log_error "Another PostgreSQL migration is running"; return 1; }
   export PG18_UPGRADE_ACTIVE=1
-  if [[ ! -f "${PG18_WORK}/phase" ]]; then
-    docker start "${PG18_CONTAINER}" >/dev/null && wait_container_healthy "${PG18_CONTAINER}" || return 1
-    pg18_preflight || return 1
+  if [[ -f "${PG18_WORK}/phase" ]]; then
+    phase=$(cat "${PG18_WORK}/phase") || return 1
   fi
+  # Older installers remove the source container on stop, even when backup is skipped.
+  case "$phase" in
+    ''|reserved|preparing)
+      [[ "$version" =~ ^1[0-7]$ && ! -L "$PG18_DATA/PG_VERSION" ]] || return 1
+      dbctl_ensure_dependency postgresql db || return 1
+      ;;
+  esac
+  if [[ -z "$phase" ]]; then pg18_preflight || return 1; fi
   # Save restart intent before stopping anything. A host restart during the
   # migration must not restart an old application against a partially upgraded DB.
   if [[ ! -f "${PG18_WORK}/writers" ]]; then
@@ -70,10 +77,6 @@ upgrade_internal_postgresql() {
       [[ "$(docker inspect -f '{{.State.Running}}' "${container}")" == false ]] || return 1
     fi
   done <"${PG18_WORK}/writers"
-  # The data container's old image remains valid until the staged cluster is ready.
-  if [[ ! -f "${PG18_WORK}/phase" || "$(cat "${PG18_WORK}/phase")" == preparing || "$(cat "${PG18_WORK}/phase")" == reserved ]]; then
-    docker start "${PG18_CONTAINER}" >/dev/null && wait_container_healthy "${PG18_CONTAINER}" || return 1
-  fi
   pg18_prepare && pg18_cutover || return 1
   gen_safe_config >/dev/null || return 1
   cmd=$(get_db_compose_cmd db) || return 1

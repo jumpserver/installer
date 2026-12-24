@@ -52,14 +52,14 @@ select_database() {
 }
 
 assert_backup_choices() {
-  local expected_events=$1 response status expected_status
+  local response status expected_status
   for response in y Y '' n N invalid; do
     : >"${BACKUP_EVENTS}"
     status=0
     (backup_db) <<<"${response}" >"${test_dir}/backup.log" 2>&1 || status=$?
     case "${response}" in y|Y|'') expected_status=0 ;; *) expected_status=1 ;; esac
     assert_eq "${expected_status}" "${status}" "backup confirmation must honor <${response}>"
-    assert_eq "${expected_events}" "$(cat "${BACKUP_EVENTS}")"
+    assert_eq backup "$(cat "${BACKUP_EVENTS}")"
     assert_contains "$(cat "${test_dir}/backup.log")" 'No successful installer database backup was created'
     assert_contains "$(cat "${test_dir}/backup.log")" 'Continue to upgrade? [Y/n] (Timeout: 30s, default: y)'
   done
@@ -71,25 +71,16 @@ assert_backup_choices() {
 for selected_db_image in mariadb:10.6 mysql:8.0 postgres:18.7-trixie; do
   select_database "${selected_db_image}"
   installed_db_image=''
-  assert_backup_choices ''
-  assert_contains "$(cat "${test_dir}/backup.log")" "External database backup image ${selected_db_image} is unavailable"
-
-  installed_db_image=${selected_db_image}
+  # The adapter may find a compatible alternate tag even without the default image.
   BACKUP_RESULT=0
   : >"${BACKUP_EVENTS}"
   backup_db </dev/null >"${test_dir}/backup.log"
   assert_eq backup "$(cat "${BACKUP_EVENTS}")" 'available clients must still attempt a backup'
   assert_eq '' "$(cat "${test_dir}/backup.log")" 'successful backups must not prompt'
-  if [[ "${selected_db_image}" != postgres:* ]]; then
-    installed_db_image="jumpserver/${selected_db_image}"
-    backup_db </dev/null >"${test_dir}/backup.log"
-    assert_eq "${selected_db_image}" "${installed_db_image}" 'legacy client tags must be reusable'
-  fi
-
   BACKUP_RESULT=1
-  assert_backup_choices backup
+  assert_backup_choices
 done
-printf 'PASS: external MySQL and PostgreSQL missing clients and backup failures offer explicit timed confirmation\n'
+printf 'PASS: external databases defer client selection to dbctl and ask before continuing after a failure\n'
 
 select_database mariadb:10.6
 installed_db_image=mariadb:10.6
@@ -108,9 +99,36 @@ printf 'PASS: legacy MySQL configurations and explicit backup skipping remain su
 for selected_db_image in mariadb:10.6 postgres:18.7-trixie; do
   select_database "${selected_db_image}"
   set_config DB_HOST "$(get_config DB_ENGINE)"
-  assert_backup_choices backup
+  assert_backup_choices
 done
 printf 'PASS: built-in database backup failures require confirmation\n'
+
+(
+  CONFIG_DIR="$test_dir/mysql57"
+  CONFIG_FILE="$CONFIG_DIR/config.txt"
+  backup_config_file="$test_dir/backup.conf"
+  mkdir -p "$CONFIG_DIR/mysql" "$test_dir/volume/mysql/data/mysql"
+  printf 'DB_HOST=mysql\nVOLUME_DIR=%s/volume\n' "$test_dir" >"$CONFIG_FILE"
+  printf '[mysqld]\nquery_cache_size=256M\nquery_cache_limit = 2M\ninnodb_large_prefix = ON\nport=3306\n' >"$CONFIG_DIR/mysql/my.cnf"
+  docker() {
+    case "$*" in
+      'ps -aq '*) ;;
+      'image inspect '*) [[ "$3" == "$installed_db_image" ]] ;;
+      'compose '*'-f - up -d --pull never --no-recreate mysql') cat >"$test_dir/override" ;;
+      *) fail "unexpected Docker call: $*" ;;
+    esac
+  }
+  touch "$test_dir/volume/mysql/data/mysql/user.frm"
+  if prepare_mysql57_source 2>/dev/null; then fail 'a missing 5.7 source image must stop upgrade'; fi
+  installed_db_image=mysql:5.7-debian
+  prepare_mysql57_source
+  assert_contains "$(cat "$test_dir/override")" 'image: mysql:5.7-debian'
+  if (AUTO_INSTALL=1 BACKUP_RESULT=1 backup_db) >/dev/null 2>&1; then fail 'failed 5.7 backup must block automatic upgrade'; fi
+  migrate_mysql57_config
+  assert_eq 3 "$(grep -c '^loose-' "$CONFIG_DIR/mysql/my.cnf")"
+  assert_eq "$(cat "$backup_config_file.my.cnf")" "$(sed 's/^loose-//' "$CONFIG_DIR/mysql/my.cnf")"
+)
+printf 'PASS: legacy MySQL backup uses the source image and preserves 5.7 configuration\n'
 
 # Exercise the real upgrade entry point, input handler, and image loader together.
 # Host changes and database operations are mocked at their boundaries.
@@ -233,8 +251,7 @@ for selected_db_image in mariadb:10.6 postgres:18.7-trixie; do
 y
 ${response}
 EOF
-      expected_events=''
-      [[ -z "${installed_db_image}" ]] || expected_events=$'backup\n'
+      expected_events=$'backup\n'
       if [[ "${response}" == y ]]; then
         assert_eq 0 "${status}"
         expected_events+=$'migrations'
@@ -260,7 +277,7 @@ timeout_started=${SECONDS}
 (main) <&3 >"${test_dir}/upgrade.log" 2>&1
 exec 3>&-
 (( SECONDS - timeout_started >= 29 )) || fail 'upgrade must wait for the configured timeout'
-assert_eq $'migrations' "$(cat "${BACKUP_EVENTS}")"
+assert_eq $'backup\nmigrations' "$(cat "${BACKUP_EVENTS}")"
 assert_contains "$(cat "${test_dir}/upgrade.log")" 'Input timed out; using default: y'
 printf 'PASS: unanswered backup confirmation waits 30 seconds and then completes the upgrade\n'
 
@@ -345,9 +362,7 @@ printf 'PASS: failed JumpGate backups require explicit confirmation or a prearra
       auto_started=${SECONDS}
       (main) </dev/null >"${test_dir}/jdmc-upgrade.log" 2>&1
       (( SECONDS - auto_started < 30 )) || fail 'JDMC unattended upgrades must not wait for backup confirmation'
-      expected_events=$'jdmc-deploy\n'
-      [[ -z "${installed_db_image}" ]] || expected_events+=$'backup\n'
-      expected_events+=$'stop\nmigrations\nremove'
+      expected_events=$'jdmc-deploy\nbackup\nstop\nmigrations\nremove'
       expected_events+=$'\n'"rmi -f ${listed_image}"
       assert_eq "${expected_events}" "$(cat "${BACKUP_EVENTS}")"
       assert_eq "${VERSION}" "$(get_config CURRENT_VERSION)"

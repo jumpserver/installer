@@ -5,21 +5,8 @@ function get_db_images() {
 }
 
 function is_external_db_image() {
-  local image=$1 db_host
-
-  case "${image}" in
-    mysql:8.0|mariadb:10.6|postgres:*) ;;
-    *) return 1 ;;
-  esac
-
-  db_host=$(get_config DB_HOST)
-  [[ -n "${db_host}" && "${db_host}" != "mysql" &&
-    "${db_host}" != "postgresql" ]]
-}
-
-function should_skip_external_db_image() {
-  # Keep client image resolution intact for explicit backup/restore commands.
-  [[ "${SKIP_BACKUP_DB:-0}" == "1" ]] && is_external_db_image "$1"
+  external_db_host "$(get_config DB_HOST)" &&
+    get_db_images | grep -Fxq -- "$1"
 }
 
 function report_image_failure() {
@@ -47,7 +34,7 @@ function reuse_local_db_image() {
         [[ -n "$(get_internal_postgresql_data_version)" && ( "${image}" == "$(get_db_images)" || ( "${POSTGRESQL_MAJOR_UPGRADE:-0}" == 1 && "${image}" == postgres:18.7-trixie ) ) ]] || return 1
       fi
       ;;
-    *) return 1 ;;
+    *) is_external_db_image "$image" && docker image inspect "$image" &>/dev/null; return $? ;;
   esac
   if docker image inspect "${image}" &>/dev/null; then
     return 0
@@ -104,7 +91,7 @@ function emit_app_image_mapping() {
 }
 
 function get_image_mappings() {
-  local use_xpack enabled_services service image db_image namespace executor_tag
+  local use_xpack enabled_services service image db_images namespace executor_tag
   local core_image_added=false koko_included=0 razor_included=0 web_included=0
 
   use_xpack=$(get_config_or_env USE_XPACK)
@@ -114,12 +101,12 @@ function get_image_mappings() {
     return
   fi
   emit_image_mapping "redis:8.10.3-trixie" "redis:8.10.3-trixie"
-  db_image=$(get_db_images)
-  if [[ -n "${db_image}" ]] && ! should_skip_external_db_image "${db_image}"; then
-    emit_image_mapping "${db_image}" "${db_image}"
-  fi
+  db_images=$(get_db_images) || return 1
+  while IFS= read -r image; do
+    [[ -z "$image" ]] || emit_image_mapping "$image" "$image"
+  done <<<"$db_images"
   if [[ "${POSTGRESQL_MAJOR_UPGRADE:-0}" == 1 && "$(get_config DB_ENGINE)" == postgresql &&
-    "$(get_config DB_HOST)" == postgresql && "${db_image}" != postgres:18.7-trixie ]]; then
+    "$(get_config DB_HOST)" == postgresql && "$db_images" != postgres:18.7-trixie ]]; then
     emit_image_mapping postgres:18.7-trixie postgres:18.7-trixie
   fi
 
@@ -188,9 +175,11 @@ function get_pull_images() {
   local source_image target_image exact_source
   local -a images=()
 
+  local mappings
+  mappings=$(get_image_mappings) || return 1
   while IFS=$'\t' read -r source_image target_image exact_source; do
     [[ -n "${source_image}" ]] && images+=("${source_image}")
-  done < <(get_image_mappings)
+  done <<<"$mappings"
 
   echo "${images[@]}"
 }
@@ -220,18 +209,26 @@ function get_images() {
   local source_image target_image exact_source
   local -a images=()
 
+  local mappings
+  mappings=$(get_image_mappings) || return 1
   while IFS=$'\t' read -r source_image target_image exact_source; do
     [[ -n "${target_image}" ]] && images+=("${target_image}")
-  done < <(get_image_mappings)
+  done <<<"$mappings"
 
   echo "${images[@]}"
 }
 
 function get_offline_image_manifest() {
-  local source_image target_image exact_source resolved_source
+  local SKIP_BACKUP_DB=1
   local INCLUDE_PANDA_IMAGE=${INCLUDE_PANDA_IMAGE:-1}
   local INCLUDE_VIDEO_WORKER_IMAGE=${INCLUDE_VIDEO_WORKER_IMAGE:-1}
+  get_resolved_image_mappings
+}
 
+function get_resolved_image_mappings() {
+  local source_image target_image exact_source resolved_source
+  local mappings
+  mappings=$(get_image_mappings) || return 1
   while IFS=$'\t' read -r source_image target_image exact_source; do
     [[ -n "${source_image}" && -n "${target_image}" ]] || continue
     if [[ "${exact_source}" == "1" ]]; then
@@ -240,7 +237,7 @@ function get_offline_image_manifest() {
       resolved_source=$(get_image_full_path "${source_image}")
     fi
     printf '%s\t%s\n' "${resolved_source}" "${target_image}"
-  done < <(get_image_mappings)
+  done <<<"$mappings"
 }
 
 function image_has_prefix() {
@@ -399,8 +396,9 @@ function pull_images() {
   local pull_failed=0
   local -a pids=()
 
+  local mappings
+  mappings=$(get_resolved_image_mappings) || return 1
   trap 'kill ${pids[*]}' SIGINT SIGTERM
-
   while IFS=$'\t' read -r source_image target_image; do
     [[ -n "${source_image}" && -n "${target_image}" ]] || continue
     (
@@ -408,7 +406,7 @@ function pull_images() {
         report_image_failure "${target_image}" "Failed to pull Docker image: ${target_image}"
     ) &
     pids+=("$!")
-  done < <(get_offline_image_manifest)
+  done <<<"$mappings"
   for pid in "${pids[@]}"; do
     if ! wait "${pid}"; then
       pull_failed=1

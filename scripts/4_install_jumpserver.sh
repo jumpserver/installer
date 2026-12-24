@@ -127,5 +127,6 @@ function main() {
 }
 
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
+  dbctl_reserve_command install || exit 1
   main
 fi

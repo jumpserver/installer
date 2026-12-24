@@ -19,6 +19,7 @@ is_enterprise_edition() { return 1; }
 check_jdmc_deployment() { :; }
 postgresql_upgrade_start_guard() { return "${GUARD_STATUS:-0}"; }
 gen_safe_config() { :; }
+dbctl_reserve_command() { :; }
 gettext() { echo "$1"; }
 log_error() { echo "$*" >&2; }
 SCRIPT

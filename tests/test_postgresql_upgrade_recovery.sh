@@ -3,6 +3,61 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_helper.sh"
 . "${TEST_ROOT}/scripts/gists/service.sh"
 
+# A skipped backup leaves the source DB stopped or absent after an old installer stop.
+(
+  export JS_CONFIG_DIR="$TEST_TMP_ROOT/pg18-source" SKIP_BACKUP_DB=1
+  . "$TEST_ROOT/scripts/7_upgrade.sh" ''
+  SCRIPT_DIR="$JS_CONFIG_DIR/scripts"
+  data="$JS_CONFIG_DIR/volume/postgresql/data"
+  events="$JS_CONFIG_DIR/events"
+  mkdir -p "$SCRIPT_DIR/gists" "$data" "$data.upgrade18"
+  printf 'CURRENT_VERSION=v4.10.16\nDB_ENGINE=postgresql\nDB_HOST=postgresql\nCONTAINER_HEALTH_TIMEOUT=0\nVOLUME_DIR=%s\n' "$JS_CONFIG_DIR/volume" >"$CONFIG_FILE"
+  echo 16 >"$data/PG_VERSION"
+  : >"$data.upgrade18/writers"
+  cat >"$SCRIPT_DIR/gists/postgresql-upgrade.sh" <<'EOF'
+pg18_paths() { PG18_WORK="$PG18_DATA.upgrade18"; }
+pg18_preflight() { echo preflight >>"$events"; }
+pg18_save() { echo "$2" >"$PG18_WORK/$1"; }
+pg18_prepare() { echo prepare >>"$events"; return 1; }
+EOF
+  gettext() { echo "$1"; }
+  docker() {
+    case "$*" in
+      'ps -aq '*) if [[ "$source_state" != absent ]]; then echo source-id; fi ;;
+      'inspect -f '*'.State.Running'*) echo "jms|postgresql|$source_state" ;;
+      'inspect -f '*'.State.Health.Status'*) echo wait >>"$events"; echo healthy ;;
+      'inspect -f '*'.Config.Image'*) return 1 ;;
+      'image ls '*) echo postgres:16.6-bookworm ;;
+      'compose '*image-16.6-bookworm.yml*' up -d --pull never --no-recreate postgresql')
+        echo start >>"$events"; source_state=true ;;
+      *) echo "unexpected: $*" >>"$events"; return 1 ;;
+    esac
+  }
+  verify_upgrade_version "$(get_config CURRENT_VERSION)"
+  backup_db >/dev/null
+  for phase in initial reserved preparing ready switching switched; do
+    : >"$events"
+    source_state=absent
+    if [[ "$phase" == reserved ]]; then source_state=false; fi
+    if [[ "$phase" == preparing ]]; then source_state=true; fi
+    [[ "$phase" == initial ]] || echo "$phase" >"$data.upgrade18/phase"
+    if (upgrade_internal_postgresql); then fail 'mock migration should stop at the preparation boundary'; fi
+    case "$phase" in
+      initial) expected=$'start\nwait\npreflight\nprepare' ;;
+      reserved) expected=$'start\nwait\nprepare' ;;
+      preparing) expected=$'wait\nprepare' ;;
+      *) expected=prepare ;;
+    esac
+    assert_eq "$expected" "$(cat "$events")" "source startup in phase $phase"
+  done
+  echo preparing >"$data.upgrade18/phase"
+  mv "$data/PG_VERSION" "$data/version.bak"
+  : >"$events"
+  if (upgrade_internal_postgresql) 2>/dev/null; then fail 'missing source version must stop migration'; fi
+  assert_eq '' "$(cat "$events")" 'missing source version must never initialize an empty database'
+)
+printf 'PASS: skipped backups still start the old PostgreSQL image only while source access is required\n'
+
 PG18_WORK="${TEST_TMP_ROOT}/pg18-recovery"
 mkdir -p "${PG18_WORK}"
 PG18_UPGRADE_ACTIVE=1

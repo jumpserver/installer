@@ -1,0 +1,9 @@
+{
+  "api_version": 1,
+  "engine": "mysql",
+  "product": "mariadb",
+  "default_port": 3306,
+  "images": ["mariadb:10.6"],
+  "capabilities": ["check", "backup", "verify", "restore", "tls"],
+  "formats": ["mariadb_sql"]
+}

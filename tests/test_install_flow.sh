@@ -59,6 +59,7 @@ log_warn() { printf '%s\n' "$*" >&2; }
 log_error() { printf '%s\n' "$*" >&2; }
 read_from_input() { :; }
 random_str() { printf 'generated-%s\n' "$1"; }
+dbctl_reserve_command() { :; }
 get_host_ip() { printf '127.0.0.1\n'; }
 set_openbao() { :; }
 record_stage() {
@@ -133,6 +134,15 @@ for quick_script in quick_start.sh cn-quick_start.sh; do
   assert_eq '' "$(get_config MYSQL_ROOT_PASSWORD)" 'bootstrap must not invent a root password for existing data'
 done
 printf 'PASS: both bootstrap scripts preserve existing credentials without automatic upgrade dispatch\n'
+
+prepare_case external-without-adapter
+set_config DB_ENGINE demo
+set_config DB_HOST db.example.test
+set_config DB_PORT 8848
+bash "${installer_dir}/jmsctl.sh" install >"${case_dir}/output.log" 2>&1
+assert_eq demo "$(get_config DB_ENGINE)"
+assert_eq 8848 "$(get_config DB_PORT)"
+assert_contains "$(cat "$INSTALL_FLOW_EVENTS")" 'success-install:'
 
 prepare_case resume-failed-install
 printf 'CURRENT_VERSION=v5.1.0-ce\n' >>"${CONFIG_FILE}"

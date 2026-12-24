@@ -139,7 +139,7 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `load_image` | 從離線鏡像目錄載入鏡像 |
 | `backup` | 備份設定檔和整個資料庫 |
 | `backup_db` | 完整備份資料庫，包含稽核資料 |
-| `restore_db [檔案]` | 從備份檔案還原資料庫 |
+| `restore_db FILE [--confirm-target TARGET] [--reset-public]` | 從可信的單一資料庫完整備份還原資料 |
 | `tail [服務]` | 查看全部服務或單一服務的日誌 |
 | `raw <compose 參數...>` | 直接執行安裝器產生的 `docker compose` 命令 |
 | `video-worker export DIRECTORY` | 匯出[企業版錄影處理節點](../docs/zh-hant/jdmc.md#video-worker)離線部署目錄 |
@@ -147,6 +147,8 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 | `version` | 顯示目前安裝版本 |
 
 這兩組指令需要搭配支援此功能的 Core 映像檔。容器健康檢查只檢測 Core 的 HTTP 介面。停止 Celery 不影響健康檢查，停止 Gunicorn 會導致檢查失敗。重新啟動 Core 容器後，兩組程序都會啟動。
+
+還原會覆寫目標資料庫。請核對並輸入提示中的完整目標，例如 `mariadb@mysql:3306/jumpserver`。無人值守還原時需用 `--confirm-target` 傳入已核實的目標。還原 PostgreSQL 自訂封存檔還需指定 `--reset-public`，這會刪除並重建 `public` 結構描述。若匯入或遷移失敗，請保持業務停寫，先檢查 `/var/lib/jumpserver/dbctl-restore.pending` 再決定如何處理。
 
 執行 `./jmsctl.sh --help` 可查看完整命令摘要。
 
@@ -197,7 +199,7 @@ Docker 網路 `DOCKER_SUBNET`（預設 `192.168.250.0/24`）和 `DOCKER_EXECUTOR
 
 新安裝預設使用 PostgreSQL 18.7。如需使用內建 MySQL 8.0，請設定 `DB_ENGINE=mysql`、`DB_HOST=mysql` 和 `DB_IMAGE=mysql:8.0`；互動式安裝也會詢問內建資料庫鏡像。未設定 `DB_IMAGE` 時，新安裝使用 MariaDB 10.6。
 
-既有的 `VOLUME_DIR/mysql/data` 或 `VOLUME_DIR/mariadb/data` 決定繼續使用原資料庫。修改 `DB_IMAGE` 不會遷移既有資料。離線安裝需要自行提供所選資料庫鏡像。
+既有的 `VOLUME_DIR/mysql/data` 或 `VOLUME_DIR/mariadb/data` 決定繼續使用原資料庫。修改 `DB_IMAGE` 不會遷移既有資料。離線安裝需要提供所選的內建資料庫鏡像。
 
 ## 升級
 
@@ -213,25 +215,19 @@ sudo ./jmsctl.sh upgrade
 
 ### 升級時的資料庫備份
 
-使用外置 MySQL 或 PostgreSQL  時，備份客戶端鏡像缺少、載入或拉取失敗只會輸出警告，升級會繼續到備份步驟。本機沒有可用的客戶端鏡像時跳過備份；鏡像可用時正常嘗試備份。內建資料庫和應用程式必需鏡像仍必須準備成功。
+離線包不額外打包外部資料庫的用戶端映像檔。使用 `dbctl` 備份或還原時，可手動拉取或匯入相符的映像檔。自行備份的使用者確認備份可還原後，可略過升級時的資料庫備份。
 
-所有資料庫備份都失敗時，安裝器會提示：
+PostgreSQL 備份和還原要求用戶端與伺服器的主要版本相同。自訂封存檔的 `public` 重建與匯入在同一交易中執行。提交後另行執行 Core 遷移。
 
-```text
-Failed to backup the database. Continue to upgrade? [Y/n] (Timeout: 30s, default: y):
-```
+升級備份失敗時，輸入 `y` 繼續或 `n` 中止。直接按 Enter、30 秒逾時或 `AUTO_INSTALL=1` 時採用提示中的預設值。一般升級預設繼續，[企業版閘道升級](../docs/zh-hant/web-gateway.md)預設中止。輸入無效或輸入串流意外關閉時中止。
 
-輸入 `y`（不分大小寫）或直接按 Enter 繼續，輸入 `n` 中止。30 秒沒有輸入時提示逾時並繼續。其他輸入或輸入流關閉會中止升級。逾時僅用於此備份失敗確認，其他確認保持原有行為；`AUTO_INSTALL=1` 依既有自動安裝規則採用預設值 `y`。
-
-繼續升級表示接受本次安裝器沒有成功備份資料庫，請確保 DBA 或雲端資料庫提供了可還原的備份。
-
-如已自行完成備份，也可以明確跳過備份及備份客戶端鏡像準備：
+繼續前請確認已有可還原的獨立備份。如需略過本次備份及外部資料庫用戶端映像檔準備，可執行以下指令。
 
 ```bash
 SKIP_BACKUP_DB=1 ./jmsctl.sh upgrade
 ```
 
-資料表結構遷移仍由 Core 連線資料庫執行。單獨執行 `backup_db` 失敗仍傳回非零狀態，不會觸發升級確認。此流程不改變備份客戶端版本，PostgreSQL 客戶端與伺服器版本不相容時仍可能備份失敗。`SKIP_BACKUP_DB` 透過命令環境傳入，不是 `config.txt` 設定項。
+請透過指令環境傳入 `SKIP_BACKUP_DB`。資料表結構遷移仍由 Core 執行。單獨執行 `backup_db` 失敗時傳回非零狀態，不觸發升級確認。
 
 內建 PostgreSQL 10 到 17 會在同一次維護中遷移到 PostgreSQL 18。遷移流程、空間需求、自訂設定和 JDMC HA 升級限制見 [PostgreSQL 18 遷移](../docs/zh-hant/postgresql-18-upgrade.md)。
 

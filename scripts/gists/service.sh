@@ -90,7 +90,6 @@ function get_postgresql_image() {
     else
       case "${data_version}" in
         16) image=postgres:16.15-bookworm ;;
-        17) image=postgres:17.11-bookworm ;;
         18) image=postgres:18.7-trixie ;;
         *) image="postgres:${data_version}-bookworm" ;;
       esac
@@ -143,14 +142,24 @@ function prepare_postgresql_parent_directory() {
   (( (8#${mode} & 0111) == 0111 )) || chmod a+x -- "${parent}"
 }
 
+external_db_host() {
+  [[ -n "$1" && "$1" != mysql && "$1" != postgresql ]]
+}
+
 function get_db_info() {
-  local db_image
-  info_type=$1
+  local info_type=$1 db_engine db_host db_image
   db_engine=$(get_config DB_ENGINE "mysql")
   db_host=$(get_config DB_HOST)
+  # An external database only needs optional backup clients.
+  if external_db_host "$db_host"; then
+    if [[ "$info_type" == image && "${SKIP_BACKUP_DB:-0}" != 1 ]]; then
+      dbctl values image "$db_engine" 2>/dev/null || :
+    fi
+    return 0
+  fi
+
   db_image=$(get_config DB_IMAGE "mariadb:10.6")
   check_volume_dir=$(check_volume_dir)
-
   if [[ "${check_volume_dir}" == "0" ]]; then
     db_engine=$(get_config DB_ENGINE "postgresql")
   fi
@@ -221,7 +230,6 @@ function get_docker_compose_services() {
   services=$(get_enabled_services)
 
   if [[ "${ignore_db}" != "ignore_db" ]]; then
-    info=(get_db_info)
     case "${db_engine}" in
       mysql)
         [[ "${db_host}" == "mysql" ]] && services+=" mysql"
@@ -466,7 +474,7 @@ function get_db_compose_yml() {
   target=${1:-"all"}
   db_host=$(get_config DB_HOST)
   redis_host=$(get_config REDIS_HOST)
-  db_images_file=$(get_db_info "file") || return 1
+  local db_images_file
   redis_expose_port=$(get_config REDIS_EXPOSE_PORT)
 
   if [[ -z "${target}" ]]; then
@@ -527,11 +535,6 @@ function create_db_ops_env() {
   ${cmd} up -d || {
     return 1
   }
-}
-
-function down_db_ops_env() {
-  docker stop jms_core &>/dev/null
-  docker rm jms_core &>/dev/null
 }
 
 function db_redis_start() {

@@ -38,6 +38,7 @@ VERSION=${TEST_VERSION:-dev-ce}
 CONFIG_FILE="${COMPOSE_FAILURE_ROOT}/config.txt"
 UNCHECK_DEPENDENCIES=1
 gen_safe_config() { :; }
+dbctl_reserve_command() { :; }
 get_config() { printf '%s\n' "${2:-}"; }
 get_config_or_env() { printf '%s\n' "${!1:-1}"; }
 set_openbao() { :; }
@@ -129,6 +130,8 @@ assert_eq $'legacy stop core\ncompose up -d core' "$(startup_events restart core
 assert_eq $'legacy stop koko\ncompose up -d koko' "$(startup_events restart koko)"
 assert_eq $'legacy stop razor\ncompose up -d razor' "$(startup_events restart razor)"
 assert_eq 'compose up -d web' "$(startup_events restart web)"
+assert_eq $'legacy stop core\ncompose up -d --pull never core' "$(DBCTL_RESTORE_ID=task startup_events start core)"
+assert_eq 'compose up -d --pull never web' "$(DBCTL_RESTORE_ID=task startup_events restart web)"
 assert_eq $'legacy stop koko\nlegacy stop razor\ncompose up -d' "$(CORE_ENABLED=0 startup_events start)"
 assert_eq $'legacy stop core\nlegacy stop razor\ncompose up -d' "$(KOKO_ENABLED=0 startup_events start)"
 assert_eq $'legacy stop core\nlegacy stop koko\ncompose up -d' "$(RAZOR_ENABLED=0 startup_events start)"
