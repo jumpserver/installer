@@ -163,6 +163,8 @@ WEB_GATEWAY=auto
 #
 HTTPS_PORT=443
 # SERVER_NAME=your_domain_name
+# Use filenames relative to CONFIG_DIR/nginx/cert. EE also accepts legacy paths
+# under that host directory or /etc/nginx/cert inside the Web container.
 # SSL_CERTIFICATE=your_cert
 # SSL_CERTIFICATE_KEY=your_cert_key
 #

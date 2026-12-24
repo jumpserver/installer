@@ -30,6 +30,10 @@ NGINX 保留安装器管理的端口和可信代理，日志写入 `$VOLUME_DIR/
 - 由 JumpGate 管理时，在「监听与证书」导入双证书并发布。升级需保留原网关的配置、证书存储和 TLS 目录。两种管理方式互斥。JDMC 托管后，JumpGate 显示活动证书的域名、有效期和指纹，轮换由 JDMC 完成。
 - 未放置国密文件或仅有旧版整套示例证书时，默认关闭 TLCP。缺件、混用示例证书、过期、密钥不匹配会中止升级。停服前，安装器会按需从离线包加载目标 Web 镜像并验证候选证书。维护前可执行 `./jmsctl.sh gateway check`。NGINX 无法接收 TLCP。确认仅需普通 HTTPS 时，先备份并移出托管的国密源文件，再显式切换到 NGINX。切回时恢复原文件。
 
+## 站点证书路径
+
+新配置建议使用 `SSL_CERTIFICATE=server.crt` 和 `SSL_CERTIFICATE_KEY=server.key`。企业版升级也支持宿主机证书目录（默认 `/opt/jumpserver/config/nginx/cert/`）和旧容器挂载目录 `/etc/nginx/cert/` 下的绝对路径。安装器保留子目录和续期软链接，向两个 Web 引擎传递相对路径，不改写这两个配置项。其他绝对路径和含 `..` 的配置会被拒绝。
+
 ## JDMC 证书校验
 
 访问 `jdmc.host.internal` 时，NGINX 信任 JDMC 节点 CA，JumpGate 核对回调服务证书。默认无需手工拼接证书。若托管的证书缺少其中一张或证书链校验失败，NGINX 预检会在替换 Web 前停止。请恢复同一节点上配套的证书，私钥仅保留在 JDMC。

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from gateway_certificates import gm_bundle, site_pair, TLCP_FILES
+from gateway_certificates import gm_bundle, site_filename, site_pair, TLCP_FILES
 from gateway_storage import gateway_dir
 
 SERVICE_ID = 65534
@@ -348,6 +348,13 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
     if service["image"] != image:
         raise ValueError("Compose gateway image differs from the selected image")
     env = service["environment"]
+    if https and https != "0":
+        # Direct checks may run without the generated Compose overlay. Keep
+        # both the image environment and the temporary NGINX copies relative.
+        if cert:
+            cert = env["SSL_CERTIFICATE"] = site_filename(config, cert, nginx)
+        if key:
+            key = env["SSL_CERTIFICATE_KEY"] = site_filename(config, key, nginx)
     if nginx:
         # compose config re-escapes literal dollars for a second Compose
         # invocation. docker run consumes the value directly.

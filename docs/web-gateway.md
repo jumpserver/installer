@@ -32,6 +32,8 @@ Keep the existing `HTTPS_PORT`, `SSL_CERTIFICATE`, `SSL_CERTIFICATE_KEY` and ren
 
 ## Site certificates and ACME renewal
 
+For new configurations use relative names such as `server.crt` and `server.key`. EE upgrades also accept absolute paths inside the configured host certificate directory (default `/opt/jumpserver/config/nginx/cert/`) or the legacy `/etc/nginx/cert/` container mount. The installer retains subdirectories and renewal links, and passes relative names to both Web engines without rewriting these settings. Other absolute paths and paths containing `..` are rejected.
+
 Keep the existing `SSL_CERTIFICATE` and `SSL_CERTIFICATE_KEY` settings. Both engines use the site directory under `$CONFIG_DIR/nginx/cert`. It may point to a stable ACME domain directory. Inside the directory, use regular files or relative links whose targets stay inside that mount. For example, `server.crt` can point to `fullchain.cer` and `server.key` to `example.org.key`. The maximum size per file is 256 KiB.
 
 Docker resolves the directory mount when the container starts. Renew by replacing files **inside** that directory. If a client keeps its archive outside the mount, use its installation hook to publish the full chain and key into the site directory. After both files have been installed, run this hook on the Web host.
