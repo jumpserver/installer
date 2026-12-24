@@ -54,6 +54,24 @@ def read_site_file(root, name):
             os.close(fd)
 
 
+def site_filename(config, name, nginx):
+    """Map legacy bind-mount paths to names inside the certificate directory."""
+    # Match only the two known mount prefixes. Never resolve a renewal link
+    # here or fall back to a basename from an unrelated absolute path.
+    for root in (config / "nginx" / "cert", Path("/etc/nginx/cert")):
+        prefix = str(root) + "/"
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    path = Path(name)
+    if not name or path.is_absolute() or ".." in path.parts or name == "." or str(path) != name \
+            or any(c in name for c in ("\n", "\r", "\x00")):
+        raise ValueError("expected a relative site certificate filename or a path inside the certificate mount")
+    if nginx and not re.fullmatch(r"[A-Za-z0-9_./-]+", name):
+        raise ValueError("invalid NGINX certificate filename")
+    return name
+
+
 def site_pair(config, https, cert_name, key_name, nginx):
     """Validate the same byte snapshot used by probes and gateway preparation."""
     parent = config / "nginx"
@@ -71,14 +89,8 @@ def site_pair(config, https, cert_name, key_name, nginx):
     port = https.rsplit(":", 1)[-1]
     if not port.isdigit() or not 1 <= int(port) <= 65535:
         raise ValueError("invalid HTTPS_PORT")
-    names = (cert_name or "server.crt", key_name or "server.key")
-    for name in names:
-        path = Path(name)
-        if path.is_absolute() or ".." in path.parts or name == "." or str(path) != name \
-                or "\n" in name or "\r" in name:
-            raise ValueError("expected a relative site certificate filename")
-        if nginx and not re.fullmatch(r"[A-Za-z0-9_./-]+", name):
-            raise ValueError("invalid NGINX certificate filename")
+    names = (site_filename(config, cert_name or "server.crt", nginx),
+             site_filename(config, key_name or "server.key", nginx))
 
     if not cert_name and not key_name and not certs.is_symlink() and not any(
             os.path.lexists(certs / name) for name in names):

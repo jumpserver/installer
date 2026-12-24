@@ -34,6 +34,30 @@ printf 'PASS: CE, stale EE settings and unbundled releases retain NGINX\n'
 
 export VERSION=v5.3.0-rc.1-ee USE_XPACK=1
 unset WEB_GATEWAY
+# The file supplied to Compose still contains the original host path. A
+# subsequent JDMC replay must receive the same relative names as preflight.
+(
+  unset SSL_CERTIFICATE SSL_CERTIFICATE_KEY
+  set_config SSL_CERTIFICATE "$CONFIG_DIR/nginx/cert/live/y5.crt"
+  set_config SSL_CERTIFICATE_KEY "/etc/nginx/cert/live/y5.key"
+  cp "$CONFIG_FILE" "$CONFIG_DIR/before"
+  for engine in jumpgate nginx; do
+    cmd=$(WEB_GATEWAY="$engine" get_docker_compose_cmd_line)
+    if docker compose version >/dev/null 2>&1; then
+      gen_safe_config >/dev/null
+      ${cmd} --env-file "$CONFIG_FILE" config --format json | python3 -c '
+import json,sys
+env = json.load(sys.stdin)["services"]["web"]["environment"]
+assert env["SSL_CERTIFICATE"] == "live/y5.crt"
+assert env["SSL_CERTIFICATE_KEY"] == "live/y5.key"
+'
+    fi
+    cmp "$CONFIG_DIR/before" "$CONFIG_FILE"
+  done
+  remove_config SSL_CERTIFICATE
+  remove_config SSL_CERTIFICATE_KEY
+)
+printf 'PASS: legacy TLS paths normalized in EE Web Compose and preserved in config.txt\n'
 # A live pilot must retain its mounts and old variables on first upgrade.
 (
   export JS_CONFIG_DIR="$TEST_TMP_ROOT/legacy-gateway"

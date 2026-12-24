@@ -30,6 +30,10 @@ NGINX 保留安裝程式管理的連接埠和信任的代理伺服器，記錄�
 - 也可透過 JumpGate 的監聽與憑證頁面匯入並發佈。升級需保留設定、憑證儲存和 TLS 目錄。兩種管理方式互斥，JDMC 管理時 JumpGate 僅顯示狀態。
 - 缺少整套檔案或只有舊版完整範例時不啟用 TLCP。預檢會在停機前載入目標映像，拒絕不完整、混用、過期或不匹配的憑證。請先執行 `./jmsctl.sh gateway check`。NGINX 無法提供 TLCP。決定只使用 HTTPS 時，請先備份並移出託管的國密來源檔案，切回時還原。
 
+## 站台憑證路徑
+
+新設定建議使用 `SSL_CERTIFICATE=server.crt` 和 `SSL_CERTIFICATE_KEY=server.key`。企業版升級也支援主機憑證目錄（預設 `/opt/jumpserver/config/nginx/cert/`）及舊容器掛載目錄 `/etc/nginx/cert/` 下的絕對路徑。安裝程式保留子目錄及自動續期的符號連結，向兩個 Web 引擎傳遞相對路徑，不改寫這兩個設定項目。其他絕對路徑及含 `..` 的設定會被拒絕。
+
 ## JDMC 憑證驗證
 
 連線至 `jdmc.host.internal` 時，NGINX 信任 JDMC 節點 CA，JumpGate 核對回呼服務憑證。預設無須手動合併憑證。若受管理的憑證缺少其中一張或憑證鏈驗證失敗，NGINX 預先檢查會在替換 Web 前停止。請還原同一節點上配套的憑證，私密金鑰僅保留在 JDMC。

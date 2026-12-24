@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 
+from gateway_certificates import site_filename
 from gateway_storage import gateway_dir
 
 # Container ports never follow the host port. Only the consolidated application
@@ -36,6 +37,7 @@ EXTRA_FIELDS = {"protocol", "published_address", "endpoints", "display_name", "a
 
 def settings(path):
     keys = {k for rows in SERVICES.values() for k, *_ in rows}
+    keys.update(("SSL_CERTIFICATE", "SSL_CERTIFICATE_KEY"))
     keys.update(("USE_LB", "JUMPGATE_TRUSTED_PROXIES", "HTTP_PORT", "HTTPS_PORT", "JUMPGATE_CONSOLE_PORT", "JUMPGATE_STREAM_SUBNET", "DOCKER_SUBNET",
                  "DOCKER_EXECUTOR_SUBNET", "USE_IPV6", "JUMPGATE_TCP_PROXY_STREAMS",
                  "JUMPGATE_TCP_TRUSTED_PROXIES"))
@@ -265,7 +267,7 @@ def nginx_listeners(streams):
     return listeners
 
 
-def plan(cfg, enabled, extras, nginx=False):
+def plan(cfg, enabled, extras, nginx=False, config_dir=None):
     streams, ports, receivers, occupied = {}, [], {}, {}
     lan = "::" if cfg.get("USE_IPV6") == "1" else "0.0.0.0"
 
@@ -329,6 +331,14 @@ def plan(cfg, enabled, extras, nginx=False):
     if len(payload.encode()) > 65536 or "$" in payload or len(streams) > 64:
         raise ValueError("invalid or oversized stream plan")
     lines += ["  web:", "    environment:"]
+    # Persist overrides in the EE overlay so JDMC recreations and engine
+    # switches use the same names as preflight without rewriting config.txt.
+    if config_dir is not None and cfg.get("HTTPS_PORT") not in (None, "", "0"):
+        for key in ("SSL_CERTIFICATE", "SSL_CERTIFICATE_KEY"):
+            value = cfg.get(key, "")
+            if value.startswith("/"):
+                name = site_filename(config_dir, value, nginx)
+                lines.append(f"      {key}: " + json.dumps(name.replace("$", "$$")))
     if nginx:
         # Compose interpolates dollar signs even in YAML strings.
         rules = nginx_streams(streams)
@@ -464,7 +474,7 @@ def overlay(config, enabled, verify=False, transfer=False, live=False, nginx=Fal
         if not isinstance(custom, dict):
             raise ValueError("streams.json must be an object keyed by service name")
     cfg = settings(config)
-    text, streams, receivers = plan(cfg, enabled, custom, nginx)
+    text, streams, receivers = plan(cfg, enabled, custom, nginx, config.parent)
     if transfer or live:
         actual = running_services()
         changes = handoff(enabled, cfg, streams, receivers, actual)

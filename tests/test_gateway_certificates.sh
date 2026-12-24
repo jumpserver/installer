@@ -23,11 +23,24 @@ assert_rejected() {
   if plan_web_gateway preflight >"$TEST_TMP_ROOT/site-err" 2>&1; then fail "accepted $1"; fi
 }
 for WEB_GATEWAY in nginx jumpgate; do
+  # Exercise both legacy prefixes without dereferencing the ACME directory
+  # or stripping the subdirectory from a custom certificate name.
+  mkdir -p "$acme/live"
+  ln -sfn ../server.crt "$acme/live/custom.crt"
+  ln -sfn ../server.key "$acme/live/custom.key"
   cp "$acme/old.cer" "$acme/fullchain.cer"
   cp "$acme/old.key" "$acme/domain.key"
   plan_web_gateway preflight
+  SSL_CERTIFICATE="$site/server.crt" SSL_CERTIFICATE_KEY="$site/server.key" plan_web_gateway preflight
+  SSL_CERTIFICATE="/etc/nginx/cert/live/custom.crt" SSL_CERTIFICATE_KEY="$site/live/custom.key" plan_web_gateway preflight
+  for path in "$site-other/server.crt" /etc/nginx/cert2/server.crt "$site/../cert/server.crt" \
+      "$site//server.crt" "$site/./server.crt" "$site/" /etc/nginx/cert/../../server.crt "$acme/server.crt"; do
+    SSL_CERTIFICATE="$path" assert_rejected "legacy path outside mount or not canonical: $path"
+  done
+  SSL_CERTIFICATE_KEY=/tmp/server.key assert_rejected 'unrelated absolute key'
   cp "$acme/renewed.cer" "$acme/fullchain.cer"
   assert_rejected 'mismatched key'
+  SSL_CERTIFICATE="$site/server.crt" SSL_CERTIFICATE_KEY=/etc/nginx/cert/server.key assert_rejected 'legacy mismatched key'
   cp "$acme/renewed.key" "$acme/domain.key"
   plan_web_gateway preflight
   # Exercise real preparation without a daemon or root-only chown.
@@ -46,7 +59,8 @@ config, volume = map(Path, sys.argv[1:])
 # user. Keep the actual ownership operations in the root integration run.
 ownership = patch.object(os, "chown") if os.geteuid() else nullcontext()
 with ownership, patch.dict(prepare.__globals__, SERVICE_ID=os.getgid(), publish_versions=lambda *_: None):
-    prepare(volume, config, "unused", "443", "server.crt", "server.key", "", "")
+    prepare(volume, config, "unused", "443", str(config/"nginx/cert/live/custom.crt"),
+            "/etc/nginx/cert/live/custom.key", "", "")
     if os.environ["JMS_WEB_ENGINE"] == "jumpgate":
         for name in ("server.crt", "server.key"):
             assert (volume/"jumpgate/tls"/name).read_bytes() == (config/"nginx/cert"/name).read_bytes()
@@ -60,6 +74,7 @@ PY
   mv "$acme/fullchain.cer" "$TEST_TMP_ROOT/outside"
   ln -sfn ../outside "$acme/server.crt"
   assert_rejected 'valid certificate outside mount'
+  SSL_CERTIFICATE="$site/server.crt" assert_rejected 'legacy symlink escaping the mount'
   ln -sfn fullchain.cer "$acme/server.crt"
   mv "$TEST_TMP_ROOT/outside" "$acme/fullchain.cer"
   ln -sfn "$acme/missing" "$site"
