@@ -93,6 +93,8 @@ function prepare_image_files() {
 
   # Include optional OpenBao and remote Panda and Video Worker images for later offline use.
   local INCLUDE_OPENBAO_IMAGE=1 INCLUDE_PANDA_IMAGE=1 INCLUDE_VIDEO_WORKER_IMAGE=1
+  # Package only the configured built-in database, never extra backup clients.
+  local SKIP_BACKUP_DB=1
   export INCLUDE_OPENBAO_IMAGE INCLUDE_PANDA_IMAGE INCLUDE_VIDEO_WORKER_IMAGE
 
   if ! pull_images; then
@@ -100,7 +102,7 @@ function prepare_image_files() {
     return 1
   fi
 
-  images=$(get_images)
+  images=$(get_images) || return 1
   for image in ${images}; do
     app_name=$(basename "${image}")
     filename="${app_name}.zst"

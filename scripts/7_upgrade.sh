@@ -67,18 +67,7 @@ function migrate_compat_config() {
 }
 
 function migrate_database_expose_config() {
-  local legacy_value legacy_host legacy_port
-
-  legacy_value=$(get_config POSTGRESQL_EXPOSE_PORT)
-  if [[ "${legacy_value}" =~ ^(\[[^]]+\]|[^:]+):([0-9]+)$ ]]; then
-    legacy_host="${BASH_REMATCH[1]}"
-    legacy_port="${BASH_REMATCH[2]}"
-    if [[ -z "$(get_config POSTGRESQL_EXPOSE_HOST)" ]]; then
-      set_config POSTGRESQL_EXPOSE_HOST "${legacy_host}"
-    fi
-    set_config POSTGRESQL_EXPOSE_PORT "${legacy_port}"
-  fi
-
+  normalize_postgresql_expose persist || return 1
   check_and_set_config "POSTGRESQL_EXPOSE_HOST" "127.0.0.1"
   check_and_set_config "POSTGRESQL_EXPOSE_PORT" "5432"
   check_and_set_config "MYSQL_EXPOSE_HOST" "127.0.0.1"
@@ -101,6 +90,35 @@ function verify_internal_mysql_root_password() {
     *'ERROR 1045 '*|*'ERROR 1698 '*|*'ERROR 1130 '*) return 2 ;;
   esac
   return 1
+}
+
+# An old stop can remove jms_mysql. Never open a 5.7 data directory with
+# the target 8.0 image before taking the upgrade backup.
+function prepare_mysql57_source() {
+  local data image cmd
+  [[ "$(get_config DB_HOST)" == mysql ]] || return 0
+  data="$(get_config VOLUME_DIR)/mysql/data"
+  [[ -f "$data/mysql/user.frm" && ! -e "$data/mysql.ibd" ]] || return 0
+  mysql57_upgrade=1
+  dbctl_state mysql || return 1
+  [[ -z "$DBCTL_ID" ]] || return 0
+  cmd=$(get_db_compose_cmd db) || return 1
+  for image in mysql:5.7-debian jumpserver/mysql:5.7 mysql:5.7; do
+    docker image inspect "$image" >/dev/null 2>&1 || continue
+    printf 'services:\n  mysql:\n    image: %s\n' "$image" |
+      ${cmd} -f - up -d --pull never --no-recreate mysql
+    return $?
+  done
+  log_error "Load the original MySQL 5.7 image before upgrading this data directory"
+  return 1
+}
+
+function migrate_mysql57_config() {
+  local file="$CONFIG_DIR/mysql/my.cnf"
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  # Keep the 5.7 settings effective for rollback. MySQL 8 ignores loose options it removed.
+  CONFIG_FILE="$file" save_private_config "$backup_config_file.my.cnf" || return 1
+  sed_in_place -E 's/^([[:space:]]*)(query_cache_size|query_cache_limit|innodb_large_prefix)([[:space:]]*=)/\1loose-\2\3/' "$file"
 }
 
 function migrate_internal_mysql_root_password() {
@@ -277,7 +295,7 @@ function upgrade_config() {
   check_and_set_config "JUMPSERVER_ENABLE_FONT_SMOOTHING" "true"
   check_and_set_config "KOKO_WEB_PROXY_PORT" "5001"
   check_and_set_config "WEB_PROXY_ALLOWED_HOSTS" "localhost,127.0.0.1"
-  migrate_database_expose_config
+  migrate_database_expose_config || return 1
   migrate_internal_mysql_business_account || return 1
   check_and_set_config "USE_LB" "1"
   # Core verifies external TLS certificates by default. A gateway migration
@@ -483,7 +501,7 @@ function cleanup_failed_upgrade() {
 }
 
 function backup_db() {
-  local db_image migration_backup backup_failed=0 confirm="y"
+  local migration_backup confirm="y"
 
   if [[ "${SKIP_BACKUP_DB:-0}" == "1" ]]; then
     echo "SKIP_BACKUP_DB=${SKIP_BACKUP_DB}, $(gettext 'Skip database backup')"
@@ -498,23 +516,10 @@ function backup_db() {
     return 0
   fi
 
-  if ! db_image=$(get_db_images) || [[ -z "${db_image}" ]]; then
-    log_warn 'Could not determine the database backup image.'
-    backup_failed=1
-  elif is_external_db_image "${db_image}" && ! reuse_local_db_image "${db_image}"; then
-    # Avoid an implicit docker run pull when the offline client is unavailable.
-    log_warn "External database backup image ${db_image} is unavailable."
-    backup_failed=1
-  elif ! bash "${SCRIPT_DIR}/5_db_backup.sh" full "${VERSION}"; then
-    backup_failed=1
-  fi
-
-  if [[ "${backup_failed}" == "1" ]]; then
+  if ! bash "${SCRIPT_DIR}/5_db_backup.sh" "${VERSION}"; then
     log_warn 'No successful installer database backup was created.'
-    # Never infer permission to migrate to JumpGate without a backup from
-    # unattended mode or an expired prompt. Explicit external backups still
-    # use the existing SKIP_BACKUP_DB path above.
-    if [[ -n "${planned_gateway:-}" ]]; then confirm="n"; fi
+    # Require explicit consent before gateway or MySQL major upgrades without a backup.
+    if [[ -n "${planned_gateway:-}" || "${mysql57_upgrade:-0}" == 1 ]]; then confirm="n"; fi
     if ! read_from_input confirm "$(gettext 'Failed to backup the database. Continue to upgrade')?" "y/n" "${confirm}" 30 ||
       [[ "${confirm}" != "y" ]]; then
       exit 1
@@ -680,7 +685,7 @@ function prepare_upgrade_components() {
 
 function main() {
   local installer_version_before_upgrade previous_version target_version jdmc_warning=
-  local planned_gateway= gateway_before_upgrade=
+  local planned_gateway= gateway_before_upgrade= mysql57_upgrade=0
   if can_manage_existing_jdmc; then check_jdmc_ha_transition || exit 1; fi
   check_jdmc_deployment "${target:-}" || exit 1
   trap cleanup_failed_upgrade EXIT
@@ -722,8 +727,7 @@ function main() {
     log_error "Failed to back up the configuration file"
     exit 1
   fi
-  # Database backup starts a Core container using the target version.
-  # Load the offline images before that container is created.
+  # The dbctl clients must already be local before the upgrade backup.
   echo_yellow "\n3. $(gettext 'Loading Docker Image')"
   if ! DEFER_VIRTUALAPP_RESOURCES="${JUMPGATE_BUNDLED:-0}" POSTGRESQL_MAJOR_UPGRADE=1 ALLOW_MISSING_DB_IMAGE=1 bash "${BASE_DIR}/3_load_images.sh" "${to_version}" business; then
     log_error "$(gettext 'Failed to load Docker images')"
@@ -740,8 +744,10 @@ function main() {
   UPGRADE_CONFIG_CHANGED=1
   # Preserve the deployment order for CE and legacy EE.
   if [[ -z "$planned_gateway" ]]; then prepare_upgrade_components; fi
+  prepare_mysql57_source || exit 1
   migrate_internal_mysql_root_password || exit 1
   backup_db || exit 1
+  if [[ "$mysql57_upgrade" == 1 ]]; then migrate_mysql57_config || exit 1; fi
   if [[ -n "$planned_gateway" ]]; then
     activate_release_gateway "$previous_version" || exit 1
     prepare_upgrade_components
@@ -835,5 +841,6 @@ function main() {
 }
 
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
+  dbctl_reserve_command upgrade || exit 1
   main
 fi

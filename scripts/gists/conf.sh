@@ -23,6 +23,7 @@ function get_config() {
     while IFS= read -r line || [[ -n "${line}" ]]; do
       if [[ "${line}" =~ ^[[:space:]]*${key}= ]]; then
         value=${line#*=}
+        value=${value%$'\r'}
       fi
     done <"${CONFIG_FILE}"
   fi
@@ -31,6 +32,21 @@ function get_config() {
     value="$default"
   fi
   echo "${value}"
+}
+
+# Compose runs before the upgrade has backed up and migrated config.txt.
+function normalize_postgresql_expose() {
+  local value host port
+  value=$(get_config POSTGRESQL_EXPOSE_PORT)
+  [[ "$value" =~ ^(\[[^]]+\]|[^:]+):([0-9]+)$ ]] || return 0
+  port=${BASH_REMATCH[2]}
+  host=$(get_config POSTGRESQL_EXPOSE_HOST "${BASH_REMATCH[1]}")
+  if [[ "${1:-}" == persist ]]; then
+    set_config POSTGRESQL_EXPOSE_HOST "$host" || return 1
+    set_config POSTGRESQL_EXPOSE_PORT "$port"
+  else
+    export POSTGRESQL_EXPOSE_HOST="$host" POSTGRESQL_EXPOSE_PORT="$port"
+  fi
 }
 
 function get_config_or_env() {

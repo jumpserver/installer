@@ -139,7 +139,7 @@ Run `sudo ./jmsctl.sh <command>` from the installer directory. To manage only JD
 | `load_image` | Load images from the offline image directory |
 | `backup` | Back up the configuration file and the entire database |
 | `backup_db` | Back up the entire database, including audit data |
-| `restore_db [file]` | Restore the database from a backup file |
+| `restore_db FILE [--confirm-target TARGET] [--reset-public]` | Restore a trusted, full, single-database backup |
 | `tail [service]` | Follow logs for all services or one service |
 | `raw <compose args...>` | Run the generated `docker compose` command directly |
 | `video-worker export DIRECTORY` | Export the [EE offline worker](docs/jdmc.md#video-worker) for a separate host |
@@ -147,6 +147,8 @@ Run `sudo ./jmsctl.sh <command>` from the installer directory. To manage only JD
 | `version` | Show the installed version |
 
 These commands require a compatible Core image. The container health check only probes Core’s HTTP endpoint. Stopping Celery leaves the check unaffected. Stopping Gunicorn makes it fail. Restarting the Core container starts both groups again.
+
+Restore overwrites the target database. Confirm the exact target shown at the prompt, such as `mariadb@mysql:3306/jumpserver`. For unattended restores, supply the verified target with `--confirm-target`. PostgreSQL custom archives require `--reset-public`, which drops and recreates the `public` schema. If the import or migration fails, keep application writers stopped and inspect `/var/lib/jumpserver/dbctl-restore.pending` before deciding how to recover.
 
 Run `./jmsctl.sh --help` for the full command summary.
 
@@ -197,7 +199,7 @@ Configuration is stored in `/opt/jumpserver/config` after installation:
 
 New installations use PostgreSQL 18.7. To use built-in MySQL 8.0, set `DB_ENGINE=mysql`, `DB_HOST=mysql`, and `DB_IMAGE=mysql:8.0`; the interactive installer also asks for the built-in database image. When `DB_IMAGE` is unset, new installations use MariaDB 10.6.
 
-An existing `VOLUME_DIR/mysql/data` or `VOLUME_DIR/mariadb/data` determines which database keeps being used. Changing `DB_IMAGE` does not migrate existing data. Offline installations must provide the selected database image.
+An existing `VOLUME_DIR/mysql/data` or `VOLUME_DIR/mariadb/data` determines which database keeps being used. Changing `DB_IMAGE` does not migrate existing data. Offline installations require the selected built-in database image.
 
 ## Upgrade
 
@@ -213,25 +215,19 @@ In Enterprise Edition, the bundled Razor image runs RDP, the Magnus database pro
 
 ### Database backup during upgrade
 
-When an external MySQL or PostgreSQL database is used, a missing, unloadable, or unpullable backup client image only produces a warning, and the upgrade continues to the backup step. If no usable client image exists locally, the backup is skipped; if an image is available, the installer attempts the backup normally. Built-in databases and required application images must still be prepared successfully.
+Offline packages include no extra client images for external databases. To back up or restore with `dbctl`, pull or import a compatible image locally. If you back up the database yourself, you can skip the upgrade backup after checking that your backup is restorable.
 
-If every database backup attempt fails, the installer prompts:
+PostgreSQL backup and restore require a client matching the server major version. A custom restore resets `public` and imports the archive in one transaction. Core migrations run separately after commit.
 
-```text
-Failed to backup the database. Continue to upgrade? [Y/n] (Timeout: 30s, default: y):
-```
+A failed upgrade backup prompts for confirmation. Enter `y` to continue or `n` to stop. Pressing Enter, waiting 30 seconds, or setting `AUTO_INSTALL=1` selects the displayed default. Ordinary upgrades default to continuing. [EE gateway upgrades](docs/web-gateway.md) default to stopping. Invalid input and unexpected end of input stop the upgrade.
 
-Enter `y` (case-insensitive) or press Enter to continue, or `n` to abort. After 30 seconds without input, the prompt times out and continues. Any other input, or a closed input stream, aborts the upgrade. This timeout applies only to this backup-failure confirmation; other confirmations keep their existing behavior. `AUTO_INSTALL=1` takes the default `y` under the existing unattended rules.
-
-Continuing means accepting that this installer did not produce a successful database backup; make sure a DBA or cloud database provides a recoverable backup.
-
-To skip the backup and backup-client image preparation explicitly:
+Only continue after verifying a separate recovery point. The following command skips the backup and external client image preparation.
 
 ```bash
 SKIP_BACKUP_DB=1 ./jmsctl.sh upgrade
 ```
 
-Schema migration is still performed by Core against the database. A standalone `backup_db` failure still returns a non-zero status and does not trigger the upgrade prompt. This flow does not change backup client versions, so a backup may still fail when the PostgreSQL client and server versions are incompatible. `SKIP_BACKUP_DB` is passed through the command environment, not set in `config.txt`.
+Pass `SKIP_BACKUP_DB` in the command environment. Core still performs the schema migration. Outside upgrades, `backup_db` returns a nonzero status on failure without prompting.
 
 Built-in PostgreSQL versions 10 through 17 are migrated to PostgreSQL 18 during the same maintenance window. See [PostgreSQL 18 migration](docs/postgresql-18-upgrade.md) for the migration flow, disk requirements, custom configurations, and the JDMC HA upgrade restriction.
 

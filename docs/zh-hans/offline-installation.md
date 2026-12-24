@@ -18,7 +18,7 @@ scripts/images/
 
 归档名称为镜像最后一段路径加 `.zst`。加载器接受原始形式（`core:dev-ce.zst`）或常见的将 `:` 替换为 `_` 的形式（`core_dev-ce.zst`）。校验文件保留原始 basename 并包含镜像 ID。本地已存在相同 ID 的镜像会跳过。
 
-离线包还必须提供所选数据库镜像。
+离线包提供所选内置数据库的镜像。外置数据库无需额外打包客户端镜像。使用 `dbctl` 备份或恢复时，可手动导入匹配的镜像，也可以自行使用数据库工具备份。
 
 ## 镜像选择清单
 
@@ -29,7 +29,7 @@ redis:8.10.3-trixie	redis:8.10.3-trixie
 registry.example.com/jumpserver/core:VERSION	jumpserver/core:VERSION
 ```
 
-安装器的镜像拉取流程和外部 CI 打包流程都应消费该清单，不应分别维护 Redis、PostgreSQL、Ansible Executor、OpenBao 或 JDMC 的镜像列表。
+CI 打包使用该清单。在线安装复用相同的镜像映射规则，按需拉取外置数据库客户端镜像。
 
 CI 可以通过 `OFFLINE_IMAGE_SERVICES` 传入逗号或空格分隔的服务范围；未设置时，清单使用安装器当前配置所启用的服务。自定义列表在部署执行器时必须包含 `ansible-executor`。
 

@@ -12,6 +12,21 @@ cp "${TEST_ROOT}/config-example.txt" "${test_dir}/config.txt"
 . "${TEST_ROOT}/scripts/7_upgrade.sh" ''
 
 (
+  CONFIG_FILE="${test_dir}/legacy.txt"
+  for host in 127.0.0.1 '[::1]'; do
+    printf 'POSTGRESQL_EXPOSE_PORT=%s:15432\n' "$host" >"$CONFIG_FILE"
+    normalize_postgresql_expose
+    assert_eq "$host:15432" "$(get_config POSTGRESQL_EXPOSE_PORT)" 'preflight must preserve the original config'
+    assert_eq "$host/15432" "$(bash -c 'echo "$POSTGRESQL_EXPOSE_HOST/$POSTGRESQL_EXPOSE_PORT"')" 'Compose must receive separate host and port'
+    migrate_database_expose_config
+    assert_eq "$host/15432" "$(get_config POSTGRESQL_EXPOSE_HOST)/$(get_config POSTGRESQL_EXPOSE_PORT)" 'upgrade must persist the same binding'
+  done
+  set_config POSTGRESQL_EXPOSE_PORT 127.0.0.1:25432
+  migrate_database_expose_config
+  assert_eq '[::1]' "$(get_config POSTGRESQL_EXPOSE_HOST)" 'an explicit host takes precedence'
+)
+
+(
   # Redirect the installer's absolute Docker paths into the fixture.
   bin_dir="${test_dir}/bin"
   BASE_DIR="${test_dir}"

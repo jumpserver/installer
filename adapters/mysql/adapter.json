@@ -1,0 +1,9 @@
+{
+  "api_version": 1,
+  "engine": "mysql",
+  "product": "mysql",
+  "default_port": 3306,
+  "images": ["mysql:8.0"],
+  "capabilities": ["check", "backup", "verify", "restore", "tls"],
+  "formats": ["mysql_sql"]
+}

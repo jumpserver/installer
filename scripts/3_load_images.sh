@@ -7,10 +7,14 @@ BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 cd "${BASE_DIR}" || return
 IMAGE_DIR="images"
 
+has_offline_images() {
+  [[ "${OFFLINE_INSTALL:-0}" == 1 ]] || compgen -G "$IMAGE_DIR/*.zst" >/dev/null
+}
+
 function load_image_files() {
   local load_failed=0 alternate_id installed_id is_gateway checksum
 
-  if [[ "${1:-}" == --gateway-only ]]; then images=$(gateway_image); else images=$(get_images); fi
+  if [[ "${1:-}" == --gateway-only ]]; then images=$(gateway_image); else images=$(get_images) || return 1; fi
   for image in ${images}; do
     filename=$(basename "${image}").zst
     filename_windows=${filename/:/_}
@@ -22,6 +26,8 @@ function load_image_files() {
         echo "${image}: $(gettext 'Docker image loaded, skipping')"
         continue
       fi
+      # External backup clients are optional. Still load a supplied archive.
+      is_external_db_image "$image" && continue
       report_image_failure "${image}" "$(gettext 'Docker image not found'): ${IMAGE_DIR}/${filename}" || load_failed=1
       continue
     fi
@@ -95,7 +101,7 @@ function main() {
     *) log_error "Unknown image group: $image_scope"; return 2 ;;
   esac
   check_jdmc_deployment || return 1
-  if [[ -d "${IMAGE_DIR}" && $(find "${IMAGE_DIR}" -type f -name "*.zst" -print -quit 2>/dev/null) ]]; then
+  if has_offline_images; then
     load_image_files || return 1
   else
     pull_images || return 1
@@ -112,7 +118,7 @@ function main() {
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
   if [[ "${1:-}" == --gateway-only ]]; then
     gateway_enabled || exit 1
-    if [[ -d "$IMAGE_DIR" && -n "$(find "$IMAGE_DIR" -type f -name '*.zst' -print -quit)" ]]; then
+    if has_offline_images; then
       load_image_files --gateway-only
     elif ! docker image inspect "$(gateway_image)" >/dev/null 2>&1; then
       docker pull "$(gateway_image)"

@@ -10,7 +10,8 @@ function previous_release() (
   # Never inherit the new package's VERSION, namespace or feature flags.
   cd "$RELEASE_PREVIOUS_DIR" || return 1
   exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    HOME=/root JS_CONFIG_DIR="$CONFIG_DIR" AUTO_INSTALL=1 bash ./jmsctl.sh raw "$@"
+    HOME=/root JS_CONFIG_DIR="$CONFIG_DIR" AUTO_INSTALL=1 \
+    DBCTL_LOCK_FD="${DBCTL_LOCK_FD:-}" bash ./jmsctl.sh raw "$@"
 )
 
 function verify_previous_release() {

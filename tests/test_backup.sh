@@ -1,66 +1,47 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
-
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_helper.sh"
 
-test_dir="${TEST_TMP_ROOT}/backup"
-mkdir -p "${test_dir}"
-export JS_CONFIG_DIR="${test_dir}"
-cp "${TEST_ROOT}/config-example.txt" "${test_dir}/config.txt"
+test_dir="$TEST_TMP_ROOT/backup"
+mkdir -p "$test_dir"
+export JS_CONFIG_DIR="$test_dir"
+cp "$TEST_ROOT/config-example.txt" "$test_dir/config.txt"
+. "$TEST_ROOT/scripts/5_db_backup.sh"
 
-. "${TEST_ROOT}/scripts/5_db_backup.sh"
-
-DB_HOST=db
-DB_PORT=3306
-DB_USER=user
-DB_PASSWORD=password
-file_mode() { python3 -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$1"; }
+# dbctl publishes the dump and owns collision/partial-file handling. The wrapper
+# must not change directory permissions or print a path for failed exports.
+dbctl() {
+  [[ "$*" == "backup --config $CONFIG_FILE --output-dir $BACKUP_DIR --quiet" ]] || return 1
+  printf '%s\n' "$fake_path"
+  return "$fake_status"
+}
+gettext() { printf '%s\n' "$1"; }
+log_success() { printf '%s\n' "$*"; }
 umask 000
 VOLUME_DIR="$test_dir/volume with spaces"
 BACKUP_DIR="$VOLUME_DIR/db_backup"
-CURRENT_VERSION=v5-test
 ensure_backup_dir
-assert_eq 700 "$(file_mode "$BACKUP_DIR")"
-for engine in postgresql mysql; do
-  DB_ENGINE=$engine
-  DB_NAME="fixture-${engine}"
-  db_images="${engine}:test"
-  docker() { printf 'partial\n'; return 1; }
-  if write_backup >/dev/null 2>&1; then fail "accepted a partial $engine dump"; fi
-  [[ -z "$(find "$BACKUP_DIR" -name "$DB_NAME*" -print)" ]] || fail 'published a partial dump'
-
-  docker() { printf 'fixture-database\n'; }
-  write_backup >/dev/null
-  outputs=("$BACKUP_DIR/$DB_NAME"*.gz)
-  assert_eq 1 "${#outputs[@]}"
-  assert_eq 600 "$(file_mode "${outputs[0]}")"
-  assert_contains "$(gzip -dc "${outputs[0]}")" 'fixture-database'
-  [[ -z "$(find "$BACKUP_DIR" -name '.database.*' -print)" ]] || fail 'staging directory retained'
+assert_eq 700 "$(stat -c %a "$BACKUP_DIR")"
+for ext in sql dump sql.gz dump.gz dbctl; do
+  fake_path="$BACKUP_DIR/db-v4-2026-01-01_00-00-00.$ext"
+  fake_status=1
+  printf 'available dump\n' >"$fake_path"
+  if write_backup >"$test_dir/out"; then fail 'ignored failed CLI'; fi
+  [[ ! -s "$test_dir/out" ]] || fail 'emitted success for failed export'
+  fake_status=0
+  assert_eq "Backup succeeded! The backup file has been saved to: $fake_path" "$(write_backup)"
 done
+BACKUP_DIR="$VOLUME_DIR//db_backup" write_backup >"$test_dir/out"
+assert_contains "$(cat "$test_dir/out")" "$fake_path"
 assert_eq 0000 "$(umask)"
-printf 'PASS: full backups are private and failed dumps are discarded for both database engines\n'
-
 chmod 755 "$BACKUP_DIR"
 ensure_backup_dir
-assert_eq 755 "$(file_mode "$BACKUP_DIR")"
-date() { printf 'fixed'; }
-DB_NAME=fixture
-DB_ENGINE=postgresql
-destination="$BACKUP_DIR/$DB_NAME-$CURRENT_VERSION-fixed.dump.gz"
-ln -s "$test_dir/never-created" "$destination"
-if write_backup >/dev/null 2>&1; then fail 'followed a symbolic link in the backup directory'; fi
-[[ -L "$destination" && ! -e "$test_dir/never-created" ]] || fail 'changed a symbolic link'
-rm "$destination"
-write_backup >/dev/null
-assert_eq 600 "$(file_mode "$destination")"
-docker() { printf 'replacement\n'; }
-if write_backup >/dev/null 2>&1; then fail 'overwrote an existing backup'; fi
-assert_eq fixture-database "$(gzip -dc "$destination")"
-printf 'PASS: existing backup directories retain their permissions and same-second runs keep the first dump\n'
-
-DB_NAME=empty
-docker() { :; }
-if write_backup >/dev/null 2>&1; then fail 'empty dump accepted after gzip'; fi
-[[ -z "$(find "$BACKUP_DIR" \( -name 'empty*' -o -name '.database.*' \) -print)" ]] || fail 'incomplete dump left on disk'
-printf 'PASS: empty dumps never become upgrade backups\n'
+assert_eq 755 "$(stat -c %a "$BACKUP_DIR")"
+for fake_path in "$CONFIG_FILE" "$BACKUP_DIR/link" "$BACKUP_DIR/empty" "$BACKUP_DIR/not-found" $'foo\nbar'; do
+  case "$fake_path" in
+    */link) ln -s "$CONFIG_FILE" "$fake_path" ;;
+    */empty) : >"$fake_path" ;;
+  esac
+  if write_backup >/dev/null 2>&1; then fail "accepted invalid result $fake_path"; fi
+done
+printf 'PASS: dbctl exit, publication and legacy path contract\n'

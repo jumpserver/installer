@@ -2,7 +2,7 @@
 #
 export SHELLOPTS
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)"
 
 cd "${PROJECT_DIR}" || exit 1
 
@@ -53,7 +53,7 @@ function usage() {
   echo "  load_image        $(gettext 'Loading docker image')"
   echo "  backup            $(gettext 'Backup Configuration File') + $(gettext 'Backup database')"
   echo "  backup_db         $(gettext 'Backup database')"
-  echo "  restore_db [file]        $(gettext 'Data recovery through database backup file')"
+  echo "  restore_db FILE [--confirm-target TARGET] [--reset-public]        $(gettext 'Data recovery through database backup file')"
   echo "  raw               $(gettext 'Execute the original docker compose command')"
   echo "  tail [service]    $(gettext 'View log')"
   echo
@@ -103,6 +103,8 @@ function up_application_stack() {
 function start_applications() {
   local operation=$1 service=${2:-} compose_cmd
   local -a flags=(up -d)
+  # Recovery must not fetch replacement images, even for Web.
+  if [[ -n "${DBCTL_RESTORE_ID:-}" ]]; then flags+=(--pull never); fi
   if [[ "$operation" == restart && -z "$service" ]]; then flags+=(--force-recreate); fi
   if [[ -z "$service" ]]; then
     postgresql_upgrade_start_guard || return 1
@@ -378,6 +380,8 @@ function main() {
     return
   fi
 
+  dbctl_reserve_command "$action" "$target" || return 1
+
   # Stale standalone containers can outlive their config and Compose files.
   if [[ "$action" == stop ]]; then
     case "$target" in
@@ -386,7 +390,17 @@ function main() {
         [[ -f "$CONFIG_FILE" ]] || return 0
         ;;
       chen|kael|lion|magnus|nec|video-worker) retire_merged_services stop "$target"; return ;;
-      core|koko|razor) retire_merged_services stop "$target" || return 1 ;;
+      core|koko|razor)
+        retire_merged_services stop "$target" || return 1
+        if [[ "$target" == core && -n "${DBCTL_RESTORE_ID:-}" && -f "$DBCTL_PENDING" ]]; then
+          dbctl_state core || return 1
+          # JDMC snapshots the policy and restores it after a safe outcome.
+          if [[ "$DBCTL_RUNNING" == false ]]; then
+            [[ -z "$DBCTL_ID" ]] || docker update --restart=no "$DBCTL_ID" >/dev/null || return 1
+            return 0
+          fi
+        fi
+        ;;
       ''|ignore_db) retire_merged_services stop || return 1 ;;
     esac
   fi
@@ -407,6 +421,9 @@ function main() {
       ;;
   esac
   check_config_file || return 3
+  case "$action" in
+    raw|upgrade) normalize_postgresql_expose || return 1 ;;
+  esac
 
   if [[ "$target" == celery || "$target" == gunicorn ]]; then
     case "$action" in
@@ -426,6 +443,10 @@ function main() {
     stop|down|close|pull|status|tail|raw|cmd|reconfig) run_compose_command "$@" ;;
     video-worker) export_video_worker "${@:2}" ;;
 
+    prepare_db)
+      [[ $# -eq 1 || ( $# -eq 2 && "$target" == restore ) ]] || return 2
+      dbctl_prepare "$target"
+      ;;
     backup|backup_db|restore_db)
       postgresql_upgrade_start_guard || return 1
       case "$action" in
@@ -436,10 +457,15 @@ function main() {
           fi
           bash "${SCRIPT_DIR}/5_db_backup.sh"
           ;;
-        restore_db)      bash "${SCRIPT_DIR}/6_db_restore.sh" "$target" ;;
+        restore_db)      bash "${SCRIPT_DIR}/6_db_restore.sh" "${@:2}" ;;
       esac
       ;;
     migrate_db)
+      if [[ "$target" == --cleanup && $# == 2 ]]; then
+        dbctl_migrate
+        return $?
+      fi
+      [[ $# == 1 ]] || return 2
       if ! perform_db_migrations; then
         log_error "$(gettext 'Failed to change the table structure')!"
         return 1

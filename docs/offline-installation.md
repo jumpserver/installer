@@ -18,7 +18,7 @@ scripts/images/
 
 The archive name is the image's last path component plus `.zst`. The loader accepts either the plain form (`core:dev-ce.zst`) or the widely used form with `:` replaced by `_` (`core_dev-ce.zst`). The checksum file keeps the plain basename and contains the image ID. Images that are already present with the same ID are skipped.
 
-Offline packages must also provide the selected database image.
+Include the image for the selected built-in database. External databases do not require extra client images in the offline package. For backups and restores with `dbctl`, import a compatible image locally. You can also use your own database backup tools.
 
 ## Image selection manifest
 
@@ -29,7 +29,7 @@ redis:8.10.3-trixie	redis:8.10.3-trixie
 registry.example.com/jumpserver/core:VERSION	jumpserver/core:VERSION
 ```
 
-Both the installer's image pull flow and external CI packaging must consume this manifest. Do not maintain separate image lists for Redis, PostgreSQL, Ansible Executor, OpenBao, or JDMC.
+Use this manifest for CI packaging. The installer shares the same mapping rules and can also pull client images during an online installation.
 
 CI can pass `OFFLINE_IMAGE_SERVICES` as a comma- or space-separated service list. When unset, the manifest uses the services enabled by the installer's current configuration. A customized list must include `ansible-executor` when that component is deployed.
 

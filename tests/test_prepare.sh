@@ -32,6 +32,41 @@ if get_offline_image_manifest | grep -q '/panda:'; then
 fi
 
 (
+  IMAGE_DIR="$test_dir/offline"
+  OFFLINE_IMAGE_SERVICES=core
+  SKIP_BACKUP_DB=0
+  pgrep() { return 0; }
+  gettext() { echo "$1"; }
+  pull_image() { echo "$2" >>"$test_dir/pulled"; }
+  docker() {
+    case "$1" in
+      image) echo sha256:mock ;;
+      save) echo "$2" ;;
+      *) return 1 ;;
+    esac
+  }
+  zstd() { cat >"${*: -1}"; }
+  for engine in mysql postgresql; do
+    set_config DB_ENGINE "$engine"
+    set_config DB_HOST db.example.test
+    : >"$test_dir/pulled"
+    prepare_image_files >"$test_dir/prepare.log"
+    if grep -Eq '^(mysql|mariadb|postgres):' "$test_dir/pulled" ||
+      compgen -G "$IMAGE_DIR/*.zst" | grep -Eq '/(mysql|mariadb|postgres):'; then
+      fail "external $engine client included in offline build"
+    fi
+    [[ -f "$IMAGE_DIR/core:$VERSION.zst" ]] || fail 'application archive missing'
+    assert_eq 0 "$SKIP_BACKUP_DB" 'packaging must not change the upgrade backup setting'
+  done
+  set_config DB_HOST postgresql
+  : >"$test_dir/pulled"
+  prepare_image_files >"$test_dir/prepare.log"
+  assert_eq postgres:18.7-trixie "$(grep -E '^(mysql|mariadb|postgres):' "$test_dir/pulled")"
+  assert_eq postgres:18.7-trixie "$(cat "$IMAGE_DIR/postgres:18.7-trixie.zst")"
+)
+printf 'PASS: offline preparation keeps only the configured built-in database\n'
+
+(
   . "${TEST_ROOT}/scripts/virtualapp_resources.sh"
   images="${test_dir}/images"
   output="${test_dir}/data with spaces/virtualapp"
