@@ -38,6 +38,6 @@ if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
   if [[ -z "${DBCTL_LOCK_FD:-}" ]]; then
     exec bash "$PROJECT_DIR/jmsctl.sh" backup_db
   fi
-  trap 'dbctl_release_dependencies || exit 1' EXIT
+  trap 'dbctl_release_dependencies || log_warn "Failed to stop the temporary database container" >&2' EXIT
   VERSION=${1:-${VERSION}} main
 fi

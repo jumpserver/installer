@@ -61,7 +61,7 @@ class TestDBCTL(unittest.TestCase):
         self.assertEqual(db.config(scoped)['host'], 'fe80::1%eth0')
         self.assertRaises(db.Error, db.config, path, 'restore', 'mysql@[::1]:3307/db')
         for field in (b'DB_ENGINE=../mysql', b'DB_HOST=postgresql', b'DB_NAME=x=y', b'DB_NAME=../test',
-                      b'DB_PORT=0', b'DB_PORT=65536', b'DB_USE_SSL=maybe', b'CURRENT_VERSION=/bad'):
+                      b'DB_PORT=0', b'DB_PORT=65536', b'DB_USE_SSL=maybe'):
             self.assertRaises(db.Error, db.config, self.file('bad', CONFIG + field))
 
     def test_full_backups(self):
@@ -99,7 +99,26 @@ class TestDBCTL(unittest.TestCase):
         os.symlink(self.file('full.sql', MYSQL), self.path('link'))
         self.assertRaises(db.Error, db.verify, self.path('link'))
 
+    def test_builtin_volume(self):
+        cfg = dict(volume=self.tmp, host='mysql', packages=db.adapters('mysql'))
+        data = self.path('mariadb/data')
+        os.makedirs(os.path.join(data, 'mysql'))
+        os.makedirs(self.path('mysql/data'))
+        mount = dict(Destination='/var/lib/mysql', Type='bind', Source=data)
+        self.addCleanup(setattr, db, 'docker', db.docker)
+        db.docker = lambda *args: 'id true jms mysql ' + json.dumps([mount])
+        self.assertEqual(db.builtin_id(cfg, 'mariadb', '10.6'), 'id')
+        self.file('mysql/data/.other', b'')
+        self.assertRaises(db.Error, db.builtin_id, cfg, 'mariadb', '10.6')
+        os.unlink(self.path('mysql/data/.other'))
+        mount['Source'] = self.path('mysql/data')
+        self.assertRaises(db.Error, db.builtin_id, cfg, 'mariadb', '10.6')
+
     def test_lock_and_pending(self):
+        os.mkdir(self.path('run'))
+        os.chmod(self.path('run'), 0o775)
+        self.assertRaises(db.Error, db.private_dir, self.path('run'))
+        os.chmod(self.path('run'), 0o755)
         with db.reserve('backup'):
             with self.assertRaises(db.Error):
                 with db.reserve('restore'):
@@ -187,8 +206,9 @@ class TestDBCTL(unittest.TestCase):
         self.file('adapters/demo/adapter.json', valid)
         os.chmod(script, 0o666)
         self.assertRaises(db.Error, db.adapters, 'demo')
+        bundled = db.adapters('mysql')
         os.symlink(self.path('adapters/demo'), self.path('adapters/mysql'))
-        self.assertRaises(db.Error, db.adapters, 'mysql')
+        self.assertEqual(db.adapters('mysql'), bundled)
 
     def test_cli(self):
         stub = self.file('docker', b'''#!/bin/sh
@@ -238,12 +258,14 @@ esac
         self.assertEqual(db.read(self.path('calls')), b'import\n')
         self.assertEqual(db.read(self.path('written')), payload)
         name = u'\u4e1a\u52a1\u5e93'
-        self.file('config.txt', CONFIG + b'DB_NAME=' + name.encode('utf-8') + b'\r\nREDIS_HOST=redis\r\n')
+        self.file('config.txt', CONFIG + b'CURRENT_VERSION=release/5.3\nDB_NAME=' + name.encode('utf-8') +
+                  b'\r\nREDIS_HOST=redis\r\n')
         os.environ.update(PROBE=json.dumps(dict(probe, database=name)), FAIL='0')
         target = (u'mysql@external:3306/' + name).encode('utf-8')
         cfg = cli('check', '--offline', '--require', 'restore', '--confirm-target', target)
         self.assertTrue(cfg['builtin_redis'])
         instance = cli('check')['instance_id'].encode('utf-8')
+        self.assertEqual(cli('backup', '--output-dir', self.tmp, status=1)['code'], 'config')
         result = cli('restore', '--file', result['path'], '--confirm-target', target, '--instance', instance)
         self.assertEqual(result['write_state'], 'imported')
         os.makedirs(self.path('adapters/demo'), 0o700)
@@ -269,4 +291,3 @@ esac
 
 if __name__ == '__main__':
     unittest.main()
-

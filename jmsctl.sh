@@ -380,7 +380,13 @@ function main() {
     return
   fi
 
-  dbctl_reserve_command "$action" "$target" || return 1
+  case "$action" in
+    backup|backup_db|prepare_db|restore_db|migrate_db|init_db|start_db|stop_db|restart_db|\
+    upgrade|install|uninstall|start|restart|stop|close|down|config|reconfig|raw|load_image|pull_images|pull_mysql|pull)
+      dbctl_reserve "$action" "$target" || return 1 ;;
+    gateway)
+      case "$target" in ''|status|streams|check) ;; *) dbctl_reserve "$action" "$target" || return 1 ;; esac ;;
+  esac
 
   # Stale standalone containers can outlive their config and Compose files.
   if [[ "$action" == stop ]]; then

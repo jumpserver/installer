@@ -8,11 +8,14 @@ events="$dir/actions"
 DBCTL_LOCK_PATH="$dir/run/dbctl.lock"
 DBCTL_PENDING="$dir/restore.pending"
 # These are disposable test fixtures, including when run by a non-root user.
-dbctl_private_dir() { mkdir -p -m 700 "$1"; }
 stat() {
+  if [[ "$*" == "-c %u:%a "* ]]; then echo "0:$(command stat -c %a "$3")"; return; fi
   if [[ "$*" == "-c %u:%a:%h "* ]]; then echo 0:600:1; return; fi
   command stat "$@"
 }
+chmod 775 "$dir"
+if dbctl_private_dir "$dir"; then fail 'group-writable directory accepted'; fi
+chmod 755 "$dir"
 (
   dbctl_reserve backup_db
   (dbctl_reserve prepare_db)
@@ -83,6 +86,22 @@ if dbctl_prepare; then fail 'pending upgrade ignored'; fi
 printf 'PASS: ready external database needs no Compose changes and still observes PG checks\n'
 
 guard_status=0
+(
+  CONFIG_FILE="$dir/config.txt"
+  . "$TEST_ROOT/scripts/gists/conf.sh"
+  printf 'DB_ENGINE=mysql\nDB_HOST=mysql\nVOLUME_DIR=%s\n' "$dir" >"$CONFIG_FILE"
+  dbctl_ensure_dependency() { :; }
+  mkdir -p "$dir/mysql/data" "$dir/mariadb/data/mysql"
+  dbctl_prepare
+  assert_eq mariadb:10.6 "$(get_db_info image)"
+  mkdir "$dir/mysql/data/mysql"
+  if dbctl_prepare 2>/dev/null; then fail 'ambiguous volumes accepted'; fi
+  rmdir "$dir/mariadb/data/mysql"
+  dbctl_prepare
+  assert_eq mysql:8.0 "$(get_db_info image)"
+)
+printf 'PASS: ignore empty MySQL or MariaDB directories without accepting conflicting data\n'
+
 fake_compose() {
   [[ "$*" == 'run --rm --pull never --no-deps -T --entrypoint /bin/true core' ]] || fail "unsafe cold start: $*"
   echo network >>"$events"
