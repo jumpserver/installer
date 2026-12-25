@@ -1,0 +1,9 @@
+{
+  "api_version": 1,
+  "engine": "dm",
+  "product": "dm",
+  "default_port": 5236,
+  "images": ["yhl452493373/dm8:dm8_20260708_arm64", "yhl452493373/dm8:dm8_20260710_x86_rh7_64"],
+  "capabilities": ["check", "backup", "verify", "restore", "tls"],
+  "formats": ["dm_dmp"]
+}
