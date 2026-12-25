@@ -26,26 +26,9 @@ function get_enabled_services() {
 }
 
 
-function check_volume_dir() {
-  volume_dir=$(get_config VOLUME_DIR)
-  if [[ -d "${volume_dir}" ]]; then
-    echo "1"
-  else
-    echo "0"
-  fi
-}
-
-function check_db_data() {
-  db_type=$1
-  if [[ ! -f "${CONFIG_FILE}" ]]; then
-    return
-  fi
-  volume_dir=$(get_config VOLUME_DIR)
-  if [[ -d "${volume_dir}/${db_type}/data" ]]; then
-    echo "1"
-  else
-    echo "0"
-  fi
+function db_data_present() {
+  # Only ignore a directory when it is known to be empty.
+  [[ -d "$1" && -z "$(find "$1" -maxdepth 0 -type d -empty -print)" ]]
 }
 
 function get_db_images_file() {
@@ -147,7 +130,7 @@ external_db_host() {
 }
 
 function get_db_info() {
-  local info_type=$1 db_engine db_host db_image
+  local info_type=$1 db_engine db_host db_image volume
   db_engine=$(get_config DB_ENGINE "mysql")
   db_host=$(get_config DB_HOST)
   # An external database only needs optional backup clients.
@@ -159,8 +142,8 @@ function get_db_info() {
   fi
 
   db_image=$(get_config DB_IMAGE "mariadb:10.6")
-  check_volume_dir=$(check_volume_dir)
-  if [[ "${check_volume_dir}" == "0" ]]; then
+  volume=$(get_config VOLUME_DIR)
+  if [[ ! -d "$volume" ]]; then
     db_engine=$(get_config DB_ENGINE "postgresql")
   fi
 
@@ -171,8 +154,13 @@ function get_db_info() {
   case "${db_engine}" in
     "mysql")
       if [[ "${db_host}" == "mysql" ]]; then
-        mysql_data_exists=$(check_db_data "mysql")
-        mariadb_data_exists=$(check_db_data "mariadb")
+        local mysql="$volume/mysql/data" mariadb="$volume/mariadb/data"
+        # Keep the legacy MySQL preference unless only MariaDB has data.
+        if [[ -d "$mysql" ]] && { ! db_data_present "$mariadb" || db_data_present "$mysql"; }; then
+          mysql_data_exists=1
+        elif [[ -d "$mariadb" ]]; then
+          mariadb_data_exists=1
+        fi
       fi
       if [[ "${mysql_data_exists}" != "1" && "${mariadb_data_exists}" != "1" ]]; then
         case "${db_image}" in

@@ -19,7 +19,6 @@ is_enterprise_edition() { return 1; }
 check_jdmc_deployment() { :; }
 postgresql_upgrade_start_guard() { return "${GUARD_STATUS:-0}"; }
 gen_safe_config() { :; }
-dbctl_reserve_command() { :; }
 gettext() { echo "$1"; }
 log_error() { echo "$*" >&2; }
 SCRIPT
@@ -30,6 +29,8 @@ SCRIPT
 cd "$root"
 printf 'VOLUME_DIR=%s\nCURRENT_VERSION=v4\nSECRET_KEY=test\n' "$root" >config.txt
 assert_contains "$(bash jmsctl.sh --help)" '  backup '
+if bash jmsctl.sh backup_db 2>/dev/null; then fail 'backup ran without a lock helper'; fi
+echo 'dbctl_reserve() { :; }' >>scripts/utils.sh
 bash jmsctl.sh backup_db
 [[ ! -d db_backup ]] || fail 'backup_db must only back up the database'
 if GUARD_STATUS=1 bash jmsctl.sh backup; then fail 'migration guard ignored'; fi

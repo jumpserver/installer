@@ -841,6 +841,6 @@ function main() {
 }
 
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
-  dbctl_reserve_command upgrade || exit 1
+  dbctl_reserve upgrade || exit 1
   main
 fi

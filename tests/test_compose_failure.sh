@@ -38,7 +38,7 @@ VERSION=${TEST_VERSION:-dev-ce}
 CONFIG_FILE="${COMPOSE_FAILURE_ROOT}/config.txt"
 UNCHECK_DEPENDENCIES=1
 gen_safe_config() { :; }
-dbctl_reserve_command() { :; }
+dbctl_reserve() { :; }
 get_config() { printf '%s\n' "${2:-}"; }
 get_config_or_env() { printf '%s\n' "${!1:-1}"; }
 set_openbao() { :; }

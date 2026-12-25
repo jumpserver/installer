@@ -78,7 +78,7 @@ def private_dir(path):
         if exc.errno != errno.EEXIST:
             raise
     st = os.lstat(path)
-    require(st.st_mode == stat.S_IFDIR | 0o700 and st.st_uid == os.geteuid(),
+    require((st.st_mode & ~0o055) == (stat.S_IFDIR | 0o700) and st.st_uid == os.geteuid(),
             'lock', 'Untrusted maintenance directory')
 
 
@@ -143,8 +143,6 @@ def adapters(engine):
         directory = join(root, product)
         manifest, script = join(directory, 'adapter.json'), join(directory, 'adapter.sh')
         try:
-            if bundled and os.path.lexists(join(EXTERNAL, product)):
-                raise Error('adapter', 'Cannot override a bundled adapter')
             if not (trusted(root, True) and trusted(directory, True) and trusted(manifest) and trusted(script)):
                 raise ValueError()
             a = json.loads(text(read(manifest)), object_pairs_hook=unique)
@@ -187,16 +185,15 @@ def config(path, required=None, confirmed=None):
     packages = adapters(engine)
     host, name, user = [values.get('DB_' + key, '') for key in ('HOST', 'NAME', 'USER')]
     volume = values.get('VOLUME_DIR', '')
-    current = values.get('CURRENT_VERSION', '')
     port = values.get('DB_PORT') or str(packages[0]['default_port'])
     builtin = host == engine and engine in BUNDLED
     require(host not in BUNDLED or builtin, 'config', 'DB_HOST conflicts with DB_ENGINE')
     require(re.match(r'^[\w.:%-]+\Z', host, re.UNICODE), 'config', 'Invalid DB_HOST')
     require(re.match(r'^[+]?[0-9]+\Z', port) and 0 < int(port) < 65536, 'config', 'Invalid DB_PORT')
     require(name and not name.startswith('-') and not re.search(r'[/\\=\t]', name) and user
-            and not re.search(r'[\x00\r\n]', name + user + volume + current)
-            and not re.search(br'[\x00\r\n]', values.get('DB_PASSWORD', b''))
-            and not re.search(r'[/\\]', current), 'config', 'Invalid database configuration')
+            and not re.search(r'[\x00\r\n]', name + user + volume)
+            and not re.search(br'[\x00\r\n]', values.get('DB_PASSWORD', b'')),
+            'config', 'Invalid database configuration')
     require(not builtin or (os.path.isabs(volume) and os.path.normpath(volume).strip('/')),
             'config', 'Built-in database requires an absolute VOLUME_DIR')
     ssl = values.get('DB_USE_SSL', '').lower()
@@ -215,7 +212,7 @@ def config(path, required=None, confirmed=None):
         require(confirmed in targets, 'target', 'Confirm the exact database target')
     return dict(engine=engine, host=host, name=name, port=str(int(port)), user=user,
                 password=values.get('DB_PASSWORD', b''), tls=tls, ca=ca, builtin=builtin,
-                volume=volume, current=current, image=values.get('DB_IMAGE'), packages=packages,
+                volume=volume, current=values.get('CURRENT_VERSION', ''), image=values.get('DB_IMAGE'), packages=packages,
                 address=address, capabilities=sorted(caps), targets=targets,
                 builtin_redis=values.get('REDIS_HOST') == 'redis')
 
@@ -263,7 +260,9 @@ def builtin_id(c, product, version):
     data = join(c['volume'], product, 'data')
     for a in c['packages']:
         if a['product'] != product:
-            require(not os.path.exists(join(c['volume'], a['product'], 'data')), 'instance', 'Ambiguous database volumes')
+            other = join(c['volume'], a['product'], 'data')
+            require(not os.path.lexists(other) or (stat.S_ISDIR(os.lstat(other).st_mode) and not os.listdir(other)),
+                    'instance', 'Ambiguous database volumes')
     dest = '/var/lib/mysql'
     if product == 'postgresql':
         dest = '/var/lib/postgresql/data'
@@ -597,6 +596,7 @@ def verify(path, client=None, restore=None, pending=None):
 
 def backup(client, directory, compression):
     c = client.cfg
+    require(not re.search(r'[/\\\x00\r\n]', c['current']), 'config', 'Invalid CURRENT_VERSION for backup filename')
     directory = directory or join(c['volume'], 'db_backup')
     require(os.path.isabs(directory), 'config', 'Expected an absolute backup directory')
     if not os.path.isdir(directory):
@@ -740,4 +740,3 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
-

@@ -59,7 +59,7 @@ log_warn() { printf '%s\n' "$*" >&2; }
 log_error() { printf '%s\n' "$*" >&2; }
 read_from_input() { :; }
 random_str() { printf 'generated-%s\n' "$1"; }
-dbctl_reserve_command() { :; }
+dbctl_reserve() { :; }
 get_host_ip() { printf '127.0.0.1\n'; }
 set_openbao() { :; }
 record_stage() {

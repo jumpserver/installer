@@ -13,7 +13,7 @@ dbctl() {
 dbctl_private_dir() {
   local dir=$1
   [[ -d "$dir" ]] || install -d -m 0700 "$dir" || return 1
-  [[ ! -L "$dir" && "$(stat -c '%u:%a' "$dir")" == 0:700 ]]
+  [[ ! -L "$dir" && "$(stat -c '%u:%a' "$dir")" == 0:7[0145][0145] ]]
 }
 
 # The outer process owns the same open file description through all commands.
@@ -53,16 +53,6 @@ dbctl_reserve() {
   esac
   log_error "An unfinished database restore requires inspection: $DBCTL_PENDING"
   return 1
-}
-
-dbctl_reserve_command() {
-  case "$1" in
-    backup|backup_db|prepare_db|restore_db|migrate_db|init_db|start_db|stop_db|restart_db|\
-    upgrade|install|uninstall|start|restart|stop|close|down|config|reconfig|raw|load_image|pull_images|pull_mysql|pull)
-      dbctl_reserve "$@" ;;
-    gateway)
-      case "${2:-status}" in ''|status|streams|check) return 0 ;; *) dbctl_reserve "$@" ;; esac ;;
-  esac
 }
 
 # Keep absence distinct from daemon/inspection errors. Never operate on a
@@ -128,7 +118,7 @@ dbctl_prepare() {
     mysql|postgresql)
       [[ "$engine" == "$host" && "$volume" == /* ]] || { log_error "Invalid internal database configuration"; return 1; }
       if [[ "$host" == mysql ]]; then
-        if [[ -d "$volume/mysql/data" && -d "$volume/mariadb/data" ]]; then
+        if db_data_present "$volume/mysql/data" && db_data_present "$volume/mariadb/data"; then
           log_error "Ambiguous MySQL and MariaDB volumes"; return 1
         fi
         [[ -d "$volume/mysql/data/mysql" || -d "$volume/mariadb/data/mysql" ]] || {
