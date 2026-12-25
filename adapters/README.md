@@ -14,6 +14,25 @@ CE 和 EE 都使用 installer 自带的 `scripts/dbctl.py`，优先使用 Python
 
 ## 清单
 
+`adapter.json` 声明适配包支持什么，`adapter.sh` 实现具体操作。以 [MariaDB 的 adapter.json](mariadb/adapter.json) 为例。
+
+| 字段 | MariaDB 示例 | dbctl 如何使用 |
+| --- | --- | --- |
+| `api_version` | `1` | 适配包与 dbctl 的接口版本，目前只支持整数 `1`。 |
+| `engine` | `"mysql"` | 对应配置中的 `DB_ENGINE`，用于查找候选适配包。为兼容历史配置，MySQL 和 MariaDB 共用 `mysql`。 |
+| `product` | `"mariadb"` | 实际数据库产品名，必须与适配包目录名一致。连接时识别出 MariaDB 后，dbctl 使用 `mariadb` 适配包。 |
+| `default_port` | `3306` | 未填写 `DB_PORT` 时使用的端口，取值为 1 到 65535。 |
+| `images` | `["mariadb:10.6"]` | 按优先级列出运行客户端工具的本地 Docker 镜像。`10.6` 是镜像标签，服务端版本由连接测试识别。 |
+| `capabilities` | `["check", "backup", "verify", "restore", "tls"]` | 依次表示测试连接、全量备份、校验备份、恢复和支持 TLS。是否启用 TLS 由 `DB_USE_SSL` 决定。 |
+| `formats` | `["mariadb_sql"]` | 支持的备份格式标识。备份写出第一种格式，校验和恢复可读取列表中的所有格式。例如 MariaDB 的 `.sql` 和 `.sql.gz` 都用 `mariadb_sql`。 |
+
+填写第三方适配包时遵循以下规则。
+
+- `engine` 和 `product` 填相同的名称，以小写字母开头，只含小写字母、数字和下划线，最长 32 个字符。
+- `images` 中的镜像须带明确的版本标签，镜像内需有 `/bin/sh` 和对应工具。
+- `check` 必选，其他能力按实际支持情况填写。声明 `backup` 或 `restore` 时必须同时声明 `verify`。声明 `verify` 时必须填写 `formats`。
+- 格式名命名规则同产品名，最长 64 个字符。`mysql_sql`、`mariadb_sql`、`postgres_custom` 和 `postgres_sql` 为官方保留格式。dbctl 将第三方备份统一封装为单个 `.dbctl` 文件。
+
 以下是只支持连接测试的示意值。实际端口、镜像、工具和版本范围以厂商验证为准。
 
 ```json
@@ -26,10 +45,6 @@ CE 和 EE 都使用 installer 自带的 `scripts/dbctl.py`，优先使用 Python
   "capabilities": ["check"]
 }
 ```
-
-- `product` 等于目录名和 `engine`，MariaDB 特例使用 `engine=mysql`。名称以小写字母开头，只含小写字母、数字和下划线，最长 32 字符。配置里的 `DB_PORT` 优先。
-- `images` 按优先级排列，必须带明确的版本标签，镜像内需有 `/bin/sh` 和对应工具。`check` 必选，`tls`、`backup`、`verify`、`restore` 按实声明。备份和恢复均要求声明 `verify`。
-- 声明 `verify` 时提供 `formats`，首项用于导出，其他项只读。格式名规则同产品名，最长 64 字符。保留 `mysql_sql`、`mariadb_sql`、`postgres_custom` 和 `postgres_sql`。新产品由平台统一封装为单个 `.dbctl` 文件。
 
 ## 四个动作
 
