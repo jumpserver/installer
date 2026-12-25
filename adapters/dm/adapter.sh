@@ -91,13 +91,23 @@ if [ "$action" = backup ]; then
   cat data.dmp
 else
   cat >data.dmp
-  # REPLACE only handles tables. Extract sequence names for this schema,
-  # without executing the generated SQL or rescanning data for a checksum.
-  dump dimp "$@" INCLUDE=SEQUENCE SQLFILE="$work/seq.sql" CTRL_INFO=0 LOG=seq.log || fail restore
-  awk -F'"' -v s="$schema" '
-    $1 ~ /^ *CREATE SCHEMA $/ && $2 == s && $4 == s && $5 == " CREATE SEQUENCE " && $6 ~ /^[a-zA-Z0-9_]+$/ {
-      print "DROP SEQUENCE IF EXISTS \"" $6 "\";"
-    }' seq.sql >reset.sql
-  if [ -s reset.sql ]; then sql <reset.sql || fail restore; fi
+  # REPLACE only handles tables. Import standalone sequences separately.
+  if dump dimp "$@" INCLUDE=SEQUENCE CTRL_INFO=0 LOG=seq.log; then
+    set -- "$@" EXCLUDE=SEQUENCE
+  else
+    # On duplicate sequences, reset only the dump's sequences in this schema.
+    # Reject every other warning before dropping anything.
+    [ "$?" = 2 ] || fail restore
+    awk -v prefix="$schema." '
+      /^\[WARNING\]Error Code:-2223,Sequence \[/ { duplicate=1; next }
+      /^\[WARNING\]/ { exit 1 }
+      /^\[[0-9]+\/[0-9]+\]import [^ ]+ SEQUENCE objects : / {
+        name = substr($NF, length(prefix)+1)
+        if (index($NF, prefix) != 1 || name !~ /^[a-zA-Z0-9_]+$/) exit 1
+        print "DROP SEQUENCE IF EXISTS \"" name "\";"
+      }
+      END { if (!duplicate) exit 1 }' tool.log >reset.sql || fail restore
+    [ -s reset.sql ] && sql <reset.sql || fail restore
+  fi
   dump dimp "$@" TABLE_EXISTS_ACTION=REPLACE || fail restore
 fi
