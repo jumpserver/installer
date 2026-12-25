@@ -12,5 +12,5 @@ BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 . "${BASE_DIR}/gists/web-gateway.sh"
 . "${BASE_DIR}/gists/video-worker.sh"
 . "${BASE_DIR}/gists/service.sh"
-. "${BASE_DIR}/gists/dbctl.sh" || exit 1
+. "${BASE_DIR}/gists/dbctl.sh"
 . "${BASE_DIR}/gists/ansible-executor.sh"
