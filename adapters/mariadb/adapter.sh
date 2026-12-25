@@ -39,7 +39,7 @@ esac
 case "$action" in
   check)
     row=$(mariadb "$@" --connect-timeout=10 --batch --raw --skip-column-names --execute="
-      SELECT product, SUBSTRING_INDEX(ver,'.',1), JSON_OBJECT(
+      SELECT JSON_OBJECT(
         'product',product,'version',ver,'database',DATABASE(),
         'instance_id',CONCAT_WS('/',@@hostname,@@port,@@server_id,DATABASE()))
       FROM (SELECT CASE WHEN VERSION() LIKE '%MariaDB%' THEN 'mariadb'
@@ -48,16 +48,9 @@ case "$action" in
           AND LOWER(VERSION()) NOT LIKE '%tidb%' THEN 'mysql' ELSE 'unknown' END product,
         SUBSTRING_INDEX(REPLACE(VERSION(),'5.5.5-',''),'-',1) ver) s;
       SHOW SESSION STATUS LIKE 'Ssl_cipher'" "$DB_NAME" 2>/dev/null) || fail connect
-    read -r product major info <<EOF
+    read -r info <<EOF
 $row
 EOF
-    if [ "$product" = mariadb ]; then
-      client=$(mariadb-dump --version 2>/dev/null) || fail client_version
-      case "$client" in
-        "mariadb-dump "*"Distrib $major."*MariaDB*|"mariadb-dump from $major."*MariaDB*) ;;
-        *) fail client_version ;;
-      esac
-    fi
     tls=false
     if printf '%s\n' "$row" | grep -q '^Ssl_cipher[[:space:]][^[:space:]]'; then tls=true; fi
     [ "$DB_USE_SSL" = 0 ] || [ "$tls" = true ] || fail tls

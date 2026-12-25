@@ -24,48 +24,52 @@ for product in mysql mariadb postgresql; do
   sed "s|/run/dbctl|$work|g" "$TEST_ROOT/adapters/$product/adapter.sh" >"$work/$product.sh"
   sh -n "$work/$product.sh"
 done
-for cmd in mysql mariadb psql mysqldump mariadb-dump pg_dump; do
+for cmd in mysql mariadb psql mysqldump mariadb-dump pg_dump pg_restore; do
   cat >"$work/$cmd" <<'EOF'
 #!/bin/sh
-case "${0##*/}" in
-  mysql|mariadb) printf '%s\t%s\t{"product":"%s"}\n' "$product" "$major" "$product" ;;
-  psql) printf '%s|{"product":"postgresql"}\n' "$major" ;;
-  *) echo "$tool" ;;
+cmd=${0##*/}
+case "$cmd" in
+  mysql|mariadb) printf '{"product":"%s"}\nSsl_cipher\t\n' "$cmd" ;;
+  psql) echo '16|{"product":"postgresql"}' ;;
+  *)
+    echo "$cmd" >>"$calls"
+    if [ "$1" = --version ]; then echo "$tool"; else echo "$*"; fi ;;
 esac
 EOF
   chmod +x "$work/$cmd"
 done
 
-check_tool() {
-  local product=$1 major=$2 tool=$3 expected=$4 actual
-  export product major tool
-  if actual=$(sh "$work/$product.sh" check 2>&1); then
-    assert_eq ok "$expected" "$tool"
-    assert_contains "$actual" "\"product\":\"$product\""
-  else
-    assert_eq "$expected" "$actual" "$tool"
-  fi
+export calls="$work/calls"
+for product in mysql mariadb postgresql; do
+  assert_contains "$(sh "$work/$product.sh" check)" "\"product\":\"$product\""
+done
+for action in verify restore; do
+  DBCTL_ACTION=$action DBCTL_FORMAT=postgres_sql sh "$work/postgresql.sh" check >/dev/null
+done
+[[ ! -s "$calls" ]] || fail 'connection or SQL restore checked a dump tool'
+
+mysql57_backup() {
+  DBCTL_TARGET_VERSION=5.7.44 DBCTL_FORMAT=mysql_sql tool="$1" sh "$work/mysql.sh" backup
 }
-check_tool mysql 5 'mysqldump  Ver 10.13 Distrib 5.7.44, for Linux' ok
-check_tool mysql 5 'mysqldump  Ver 8.0.46 for Linux' ok
-check_tool mysql 8 'mysqldump  Ver 10.13 Distrib 5.7.44, for Linux' client_version
-check_tool mysql 8 'mysqldump  Ver 10.19 Distrib 10.6.23-MariaDB' client_version
-check_tool mariadb 10 'mariadb-dump  Ver 10.19 Distrib 10.6.23-MariaDB' ok
-check_tool mariadb 11 'mariadb-dump  Ver 10.19 Distrib 10.6.23-MariaDB' client_version
-check_tool postgresql 18 'pg_dump (PostgreSQL) 16.15' client_version
-check_tool postgresql 16 'pg_dump (PostgreSQL) 18.7' client_version
-check_tool postgresql 16 'pg_dump (PostgreSQL) 16.15' ok
+assert_contains "$(mysql57_backup 'mysqldump  Ver 8.0.46 for Linux')" --column-statistics=0
+[[ "$(mysql57_backup 'mysqldump  Ver 10.13 Distrib 5.7.44')" != *--column-statistics* ]] || fail 'unexpected 8.x option'
+
+for action in backup verify restore; do
+  expected=pg_restore
+  [[ "$action" != backup ]] || expected=pg_dump
+  : >"$calls"
+  if DBCTL_ACTION=$action DBCTL_FORMAT=postgres_custom tool="$expected (PostgreSQL) 18.7" \
+    sh "$work/postgresql.sh" check 2>"$work/error"; then fail "accepted PG18 tool for $action on PG16"; fi
+  assert_eq client_version "$(cat "$work/error")"
+  assert_eq "$expected" "$(cat "$calls")"
+  DBCTL_ACTION=$action DBCTL_FORMAT=postgres_custom tool="$expected (PostgreSQL) 16.15" \
+    sh "$work/postgresql.sh" check >/dev/null
+done
 if printf '%s\n' '-- PostgreSQL database dump' '-- Dumped from database version 16.15' '-- Dumped by pg_dump version 18.7' |
   DBCTL_TARGET_VERSION=16.15 DBCTL_FORMAT=postgres_sql sh "$work/postgresql.sh" verify 2>"$work/error"; then
   fail 'newer PostgreSQL dump producer accepted'
 fi
 assert_eq version "$(cat "$work/error")"
-cat >"$work/pg_restore" <<'EOF'
-#!/bin/sh
-[ "$1" = --version ] || exit 1
-echo 'pg_restore (PostgreSQL) 16.15'
-EOF
-chmod +x "$work/pg_restore"
 printf 'PGDMP' | DBCTL_TARGET_VERSION=16.15 DBCTL_FORMAT=postgres_custom sh "$work/postgresql.sh" verify
 if DBCTL_FORMAT=postgres_custom sh "$work/postgresql.sh" restore 2>"$work/error"; then
   fail 'PostgreSQL schema reset was not authorized'

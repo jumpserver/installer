@@ -46,4 +46,6 @@ dbctl 在临时客户端容器内执行 `/bin/sh /run/dbctl/adapter.sh ACTION`�
 
 官方适配包的 `verify` 只接收最多 64 KiB 文件头。dbctl 负责检查 SQL 全文。第三方原生格式的 `verify` 接收完整数据流。每次恢复只执行一次完整校验，`restore` 从标准输入流式导入，无需再次调用 `verify`。
 
+运行 `check` 时，`DBCTL_ACTION` 表示本次操作。校验和恢复还会传入从文件头识别的 `DBCTL_FORMAT`。只检查本次操作需要的工具，版本不兼容时返回 `client_version`，dbctl 会尝试下一个本地候选镜像。
+
 数据动作接收 `DBCTL_FORMAT` 和 `DBCTL_TARGET_VERSION`。校验和恢复还会收到 `DBCTL_SOURCE_VERSION`，历史文件可能为空。脚本不负责锁、服务启停、Core 迁移或 HA。
