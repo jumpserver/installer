@@ -1,0 +1,9 @@
+{
+  "api_version": 1,
+  "engine": "vastbase",
+  "product": "vastbase",
+  "default_port": 5432,
+  "images": ["apecloud/vastbase:v3.0.9.3-ape1"],
+  "capabilities": ["check", "backup", "verify", "restore", "tls"],
+  "formats": ["vastbase_sql"]
+}
