@@ -275,8 +275,9 @@ def builtin_id(c, product, version):
 
 
 class Client(object):
-    def __init__(self, cfg, directory):
-        self.cfg, self.directory, self.info = cfg, directory, {}
+    def __init__(self, cfg, directory, opts):
+        self.cfg, self.directory, self.opts = cfg, directory, opts
+        self.info = {}
         self.save('password', cfg['password'])
         if cfg['ca']:
             self.save('ca.pem', read(cfg['ca']))
@@ -350,7 +351,19 @@ class Client(object):
                     except IOError:
                         pass
 
-    def connect(self, action):
+    def connect(self, fmt=''):
+        opts = self.opts
+        signal.alarm(90)
+        try:
+            self.select_client(opts.action, fmt)
+        finally:
+            signal.alarm(0)
+        if opts.action == 'restore':
+            require(opts.confirm_target == self.info['target'] and
+                    (not opts.instance or opts.instance == self.info['instance_id']),
+                    'target', 'Actual database product or instance differs from confirmation')
+
+    def select_client(self, action, fmt):
         c = self.cfg
         actual, seen = None, set()
         failure = Error('missing_client', 'Load a compatible local ' + c['engine'] + ' client image first')
@@ -364,7 +377,7 @@ class Client(object):
             self.image, self.adapter = image, a
             self.save('adapter.sh', a['script'])
             try:
-                got = self.run('check')
+                got = self.run('check', DBCTL_ACTION=action, DBCTL_FORMAT=fmt)
             except Error as exc:
                 if exc.code != 'client_version':
                     raise
@@ -388,21 +401,6 @@ class Client(object):
                              target=target, version=got['version'], instance_id=instance)
             return
         raise failure
-
-
-@contextlib.contextmanager
-def connect(cfg, action):
-    directory = tempfile.mkdtemp(prefix='dbctl-')
-    try:
-        client = Client(cfg, directory)
-        signal.alarm(90)
-        try:
-            client.connect(action)
-        finally:
-            signal.alarm(0)
-        yield client
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
 
 
 def chunks(f, prefix, length, compression, digest):
@@ -537,6 +535,9 @@ def read_backup(f, st, client, restore=None):
         fmt, version = native_header(header)
         product = NATIVE[fmt][0]
     if client:
+        # Select the restore tool from the buffered header before any writes.
+        if not client.info:
+            client.connect(fmt)
         require(product == client.info['product'] and fmt in client.adapter['formats'],
                 'product', 'Backup and destination products or formats differ')
     reset = fmt == 'postgres_custom'
@@ -639,17 +640,17 @@ def execute(opts, pending=None):
     c = config(opts.config, getattr(opts, 'require', action), getattr(opts, 'confirm_target', None))
     if action == 'check' and opts.offline:
         return {key: c[key] for key in ('engine', 'builtin', 'builtin_redis', 'targets', 'capabilities')}
-    with connect(c, action) as client:
+    directory = tempfile.mkdtemp(prefix='dbctl-')
+    try:
+        client = Client(c, directory, opts)
+        if action in ('verify', 'restore'):
+            return verify(opts.file, client, opts if action == 'restore' else None, pending)
+        client.connect()
         if action == 'check':
             return client.info
-        if action == 'backup':
-            return backup(client, opts.output_dir, opts.compression)
-        if action == 'restore':
-            require(opts.confirm_target == client.info['target'] and
-                    (not opts.instance or opts.instance == client.info['instance_id']),
-                    'target', 'Actual database product or instance differs from confirmation')
-            return verify(opts.file, client, opts, pending)
-        return verify(opts.file, client)
+        return backup(client, opts.output_dir, opts.compression)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def result_line(action, result):

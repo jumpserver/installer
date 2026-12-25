@@ -16,12 +16,12 @@ case "${1:-}" in
   verify)
     dst=${DBCTL_TARGET_VERSION:-}
     case "$DBCTL_FORMAT" in
-      postgres_custom) check_tool pg_restore "$dst"; cat >/dev/null; exit 0 ;;
+      postgres_custom) exec cat >/dev/null ;;
       postgres_sql) ;;
       *) fail format ;;
     esac
     # A newer pg_dump can emit settings unsupported by the source server.
-    for major in $(sed -n 's/^-- Dumped \(from database\|by pg_dump\) version \([0-9][0-9]*\).*/\2/p'); do
+    for major in $(sed -En 's/^-- Dumped (from database|by pg_dump) version ([0-9]+).*/\2/p'); do
       [ "$major" -le "${dst%%.*}" ] || fail version
     done
     exit 0 ;;
@@ -58,7 +58,10 @@ case "$1" in
       FROM (SELECT split_part(current_setting('server_version'),' ',1) ver) s
       WHERE version() LIKE 'PostgreSQL %'" 2>/dev/null) || fail connect
     [ -n "$row" ] || fail product
-    check_tool pg_dump "${row%%|*}"
+    case "${DBCTL_ACTION:-check}:${DBCTL_FORMAT:-}" in
+      backup:*) check_tool pg_dump "${row%%|*}" ;;
+      verify:postgres_custom|restore:postgres_custom) check_tool pg_restore "${row%%|*}" ;;
+    esac
     printf '%s\n' "${row#*|}" ;;
   backup)
     [ "$DBCTL_FORMAT" = postgres_custom ] || fail format
