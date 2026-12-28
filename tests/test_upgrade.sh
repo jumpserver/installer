@@ -272,21 +272,12 @@ printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component c
   ns=${NAMESPACE%/}
   calls="${test_dir}/image-cleanup-calls"
   docker() {
-    case "$1 $2" in
-      'images --no-trunc')
-        local ref
-        for ref in "${images_on_host[@]}"; do
-          [[ "${ref%:*}" != "${*: -1}" ]] || printf '%s %s\n' "$ref" "${ref##*:}"
-        done
-        return 0 ;;
-      'ps -a') return 0 ;;
-    esac
     printf '%s\n' "$*" >>"${calls}"
     case "$1" in
       images) printf '%s\n' "${images_on_host[@]}" ;;
       rmi)
-        if [[ "${*: -1}" == "${vanished_image:-}" ]]; then
-          echo "Error response from daemon: No such image: ${*: -1}" >&2
+        if [[ "$3" == "${vanished_image:-}" ]]; then
+          echo "Error response from daemon: No such image: $3" >&2
           return 1
         fi ;;
       *) fail "unexpected Docker command: $*" ;;
@@ -300,7 +291,7 @@ printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component c
   )
   list_call='images --format {{.Repository}}:{{.Tag}}'
   clean_images v5.1.1 v5.1.10 <<<y
-  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1"$'\n'"rmi ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
+  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1"$'\n'"rmi -f ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
 
   : >"${calls}"
   clean_images v5.1.1 v5.1.10 <<<n
@@ -309,17 +300,27 @@ printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component c
   clean_images v5.1.1 v5.1.1 </dev/null
   [[ ! -s "${calls}" ]] || fail 'same-version upgrades must skip cleanup'
 
+  # Old and new tags can share an image ID. Clean both services by exact reference.
+  images_on_host=(
+    "${ns}/core:v5.3.0-ee" "${ns}/core:v5.4.0-rc10-ee" "${ns}/core:v5.3.0-rc23-ee"
+    "${ns}/ansible-executor:v5.3.0" "${ns}/ansible-executor:v5.4.0-rc10" "${ns}/ansible-executor:v5.3.0-rc23"
+  )
+  clean_images v5.3.0-ee v5.4.0-rc10-ee <<<y
+  expected=$(printf '%s\n' "$list_call" "rmi -f ${ns}/core:v5.3.0-ee" "rmi -f ${ns}/ansible-executor:v5.3.0")
+  assert_eq "$expected" "$(cat "$calls")" 'both services must remove only the previous release tag'
+  : >"${calls}"
+
   images_on_host=("${ns}/core:v5.1.1-ce" "${ns}/ansible-executor:v5.1.1" "${ns}/ansible-executor:v5.1.10")
   clean_images v5.1.1-ce v5.1.1-ee <<<y
   assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1-ce" "$(cat "${calls}")" 'edition changes must preserve the shared executor tag'
   : >"${calls}"
   clean_images v5.1.1-ce v5.1.10-ce <<<y
-  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1-ce"$'\n'"rmi ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
+  assert_eq "${list_call}"$'\n'"rmi -f ${ns}/core:v5.1.1-ce"$'\n'"rmi -f ${ns}/ansible-executor:v5.1.1" "$(cat "${calls}")"
   : >"${calls}"
   vanished_image="${ns}/core:v5.1.1-ce"
   output=$(clean_images v5.1.1-ce v5.1.10-ce <<<y 2>&1)
   assert_contains "${output}" "Image not found, skipping: ${vanished_image}"
-  assert_contains "$(cat "${calls}")" "rmi ${ns}/ansible-executor:v5.1.1"
+  assert_contains "$(cat "${calls}")" "rmi -f ${ns}/ansible-executor:v5.1.1"
   unset vanished_image
 
   for fail_action in images rmi; do
@@ -333,61 +334,6 @@ printf 'PASS: upgrade stops and removes the old Core, KoKo and Razor component c
   assert_eq "${list_call}" "$(cat "${calls}")"
 )
 printf 'PASS: old image cleanup respects exact tags, namespaces and confirmation\n'
-
-(
-  export NAMESPACE=jumpserver
-  repo="$NAMESPACE/ansible-executor"
-  calls="$test_dir/executor-cleanup"
-  aliases=(
-    "$repo:v5.3.0" "$repo:v5.3.0-rc22" "$repo:v5.3.0-rc23" "$repo:v5.4.0-beta9"
-    "$repo:v5.4.0-rc7" "$repo:v5.4.0-rc10" "$repo:v5.4.0-rc11" "$repo:v5.4.0"
-    "$repo:latest" "$repo:custom" "$repo:v5.4.0-rc.10" "$repo:v5.4.0-rc02"
-    "$repo:v5.3.0-rc20" "$repo:v5.3.0-rc21"
-  )
-  docker() {
-    case "$1 ${2:-}" in
-      'images --format') printf '%s\n' "${aliases[@]}" "$repo:v5.2.0" "$NAMESPACE/core:v5.3.0-ee" "other/ansible-executor:v5.3.0-rc23" ;;
-      'images --no-trunc')
-        [[ "${*: -1}" == "$repo" ]] || return 1
-        local ref
-        for ref in "${aliases[@]}"; do
-          if [[ -n "${target_missing:-}" && "$ref" == "$repo:v5.4.0-rc10" ]]; then continue; fi
-          printf 'sha256:shared %s\n' "${ref##*:}"
-        done
-        printf 'sha256:other v5.2.0\n' ;;
-      'ps -a')
-        [[ -z "${ps_failed:-}" ]] || return 1
-        printf '%s\n' "$repo:v5.3.0-rc22" "docker.io/$repo:v5.3.0-rc21" "index.docker.io/$repo:v5.3.0-rc20" ;;
-      'rmi '*) printf '%s\n' "${*: -1}" >>"$calls" ;;
-      *) fail "unexpected Docker command: $*" ;;
-    esac
-  }
-  target=v5.4.0-rc10
-  expected=$(printf '%s\n' "$repo:v5.3.0-rc23" "$repo:v5.4.0-beta9" "$repo:v5.4.0-rc7")
-  clean_images v5.3.0-ee "$target-ee" <<<y
-  assert_eq "$repo:v5.3.0"$'\n'"$expected"$'\n'"$NAMESPACE/core:v5.3.0-ee" "$(cat "$calls")" 'remove only obsolete release aliases of the target image'
-  : >"$calls"
-  clean_images v5.3.0-ee "$target-ee" '' jumpgate <<<y
-  assert_eq "$expected" "$(cat "$calls")" 'a gateway upgrade must keep the entire previous release'
-  : >"$calls"
-  clean_images v5.3.0-ee "$target-ee" <<<n
-  [[ ! -s "$calls" ]] || fail 'declining cleanup removed executor tags'
-  target_missing=1 clean_images v5.3.0-ee "$target-ee" '' jumpgate </dev/null
-  [[ ! -s "$calls" ]] || fail 'missing target must not trigger alias cleanup'
-  if ps_failed=1 clean_images v5.3.0-ee "$target-ee" <<<y; then fail 'ignored container listing error'; fi
-  [[ ! -s "$calls" ]] || fail 'unknown container references must prevent cleanup'
-  (
-    read_from_input() { confirm=y; target_missing=1; }
-    clean_images v5.3.0-ee "$target-ee" '' nginx
-  )
-  [[ ! -s "$calls" ]] || fail 'tags must be rechecked after confirmation'
-
-  target=v5.4.0
-  clean_images v5.4.0-rc10-ce "$target-ce" <<<y
-  expected=$(printf '%s\n' "$repo:v5.3.0" "$expected" "$repo:v5.4.0-rc10" "$repo:v5.4.0-rc11" "$repo:v5.4.0-rc.10")
-  assert_eq "$expected" "$(cat "$calls")" 'a stable release follows its release candidates'
-)
-printf 'PASS: executor cleanup preserves active, unrelated and rollback tags sharing an image ID\n'
 
 log_error() { :; }
 gettext() { printf '%s\n' "$1"; }

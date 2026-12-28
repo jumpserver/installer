@@ -564,45 +564,10 @@ function db_migrations() {
   fi
 }
 
-# Normalize rc.2 and rc2, and sort stable releases after their prereleases.
-function executor_release_key() {
-  [[ "$1" =~ [^0-9]0[0-9] ]] && return 1
-  [[ "$1" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.?([0-9]+))?$ ]] || return 1
-  printf '%s-%s%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]:-stable}" "${BASH_REMATCH[4]:-}"
-}
-
-function executor_cleanup_refs() {
-  local repo=$1 previous=$2 target=$3 gateway=$4 rows used id tag ref target_id= current candidate
-  [[ -n "$previous" && -n "$target" && "$previous" != "$target" ]] || return 0
-
-  # Inspecting one tag can omit other names for the same image.
-  rows=$(docker images --no-trunc --format '{{.ID}} {{.Tag}}' "$repo") || return 1
-  used=$(docker ps -a --no-trunc --format '{{.Image}}') || return 1
-  while read -r id tag; do
-    if [[ "$tag" == "$target" ]]; then target_id=$id; break; fi
-  done <<<"$rows"
-  current=$(executor_release_key "$target") || current=
-  while read -r id tag; do
-    ref="$repo:$tag"
-    if [[ "$tag" == "$previous" ]]; then
-      # Keep the complete previous release for gateway recovery.
-      [[ -z "$gateway" ]] || continue
-    else
-      # Only untag older releases sharing the target image. Keep custom tags.
-      [[ -n "$current" && -n "$target_id" && "$id" == "$target_id" ]] || continue
-      candidate=$(executor_release_key "$tag") || continue
-      [[ "$candidate" != "$current" ]] || continue
-      printf '%s\n' "$candidate" "$current" | LC_ALL=C sort -V -C || continue
-    fi
-    if grep -Fxq -e "$ref" -e "docker.io/$ref" -e "index.docker.io/$ref" <<<"$used"; then continue; fi
-    printf '%s\n' "$ref"
-  done <<<"$rows"
-}
-
 function clean_images() {
-  local previous_version=$1 to_version=$2 namespace images image old_tag new_tag confirm=y
-  local override pinned_tags= jdmc_warning=${3:-} gateway=${4:-} failed=0
-  local executor refs=
+  local previous_version=$1 to_version=$2 namespace images image old_tag confirm=y
+  local old_executor_tag new_executor_tag
+  local override pinned_tags= jdmc_warning=${3:-} failed=0
   local -a old_images=()
 
   if [[ -z "${to_version}" || -z "${previous_version}" ]]; then
@@ -621,43 +586,32 @@ function clean_images() {
   if [[ -n "$override" ]]; then
     pinned_tags=$(docker image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$override" 2>/dev/null) || pinned_tags=${override#docker.io/}
   fi
+  # CE and EE share the same executor tag, including across edition changes.
+  old_executor_tag=$(VERSION="$previous_version" get_ansible_executor_tag 2>/dev/null) || old_executor_tag=
+  new_executor_tag=$(VERSION="$to_version" get_ansible_executor_tag 2>/dev/null) || new_executor_tag=
+
   images=$(docker images --format '{{.Repository}}:{{.Tag}}') || return 1
-  executor="$namespace/ansible-executor"
-  if [[ "$images" == *"$executor:"* ]]; then
-    old_tag=$(VERSION="$previous_version" get_ansible_executor_tag 2>/dev/null) || old_tag=
-    new_tag=$(VERSION="$to_version" get_ansible_executor_tag 2>/dev/null) || new_tag=
-    refs=$(executor_cleanup_refs "$executor" "$old_tag" "$new_tag" "$gateway") || return 1
-  fi
   while IFS= read -r image; do
     [[ "${image%/*}" == "${namespace}" ]] || continue
     if [[ -n "$jdmc_warning" && "$image" == "$namespace/jdmc:$previous_version" ]]; then continue; fi
     [[ $'\n'"${pinned_tags}"$'\n' != *$'\n'"$image"$'\n'* ]] || continue
-    if [[ "${image%:*}" == "$executor" ]]; then
-      grep -Fxq -- "$image" <<<"$refs" || continue
-    elif [[ -n "$gateway" || "${image##*:}" != "${previous_version}" ]]; then
-      continue
+    old_tag=$previous_version
+    if [[ "${image%:*}" == "${namespace}/ansible-executor" ]]; then
+      [[ -n "$new_executor_tag" && "$old_executor_tag" != "$new_executor_tag" ]] || continue
+      old_tag=$old_executor_tag
     fi
+    [[ -n "$old_tag" && "${image##*:}" == "$old_tag" ]] || continue
     old_images+=("${image}")
   done <<<"${images}"
 
   if (( ${#old_images[@]} == 0 )); then
-    [[ -z "$gateway" ]] || return 0
     log_warn "No images eligible for cleanup in ${namespace} for version ${previous_version}, skipping"
     return 0
   fi
   read_from_input confirm "$(gettext 'Do you need to clean up the old version image')?" "y/n" "${confirm}"
   [[ "${confirm}" == "y" ]] || return 0
-  # A tag may have moved or been used by a new container during confirmation.
-  if [[ -n "$refs" ]]; then
-    refs=$(executor_cleanup_refs "$executor" "$old_tag" "$new_tag" "$gateway") || return 1
-  fi
   for image in "${old_images[@]}"; do
-    if [[ "${image%:*}" == "$executor" ]]; then
-      grep -Fxq -- "$image" <<<"$refs" || continue
-      remove_local_image "$image" || failed=1
-    else
-      remove_local_image "$image" -f || failed=1
-    fi
+    remove_local_image "${image}" -f || failed=1
   done
   return "${failed}"
 }
@@ -874,8 +828,9 @@ function main() {
   echo_yellow "\n8. $(gettext 'Cleanup Image')"
   if [[ -n "$planned_gateway" && "$previous_version" != "$to_version" ]]; then
     log_warn "The previous release ($previous_version) remains installed until you verify the new application stack. Switching Web engines does not roll back a release or database migration."
+  else
+    clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
   fi
-  clean_images "${previous_version}" "${to_version}" "$jdmc_warning" "$planned_gateway" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
 
   echo_yellow "\n9. $(gettext 'Upgrade successfully. You can now restart the program')"
   echo "cd ${PROJECT_DIR}"
