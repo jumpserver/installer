@@ -190,7 +190,22 @@ class TestDBCTL(unittest.TestCase):
         self.assertRaises(db.Error, db.verify, path, client, opts, verified)
         self.assertEqual(len(passes), 5)
 
-    def test_adapter_trust_and_caps(self):
+    def test_adapter_permissions(self):
+        source = os.path.join(db.ROOT, 'adapters')
+        self.addCleanup(setattr, db, 'ROOT', db.ROOT)
+        db.ROOT = self.path('installer')
+        for root, product, dir_mode, file_mode in (
+                (os.path.join(db.ROOT, 'adapters'), 'postgresql', 0o775, 0o664),
+                (db.EXTERNAL, 'vastbase', 0o777, 0o666)):
+            directory = os.path.join(root, product)
+            shutil.copytree(os.path.join(source, product), directory)
+            for path in (root, directory, os.path.join(directory, 'adapter.json'), os.path.join(directory, 'adapter.sh')):
+                os.chmod(path, dir_mode if os.path.isdir(path) else file_mode)
+                if os.geteuid() == 0:
+                    os.chown(path, 12345, -1)
+            self.assertEqual(db.adapters(product)[0]['product'], product)
+
+    def test_adapter_validation_and_caps(self):
         os.makedirs(self.path('adapters/demo'), 0o700)
         script = self.file('adapters/demo/adapter.sh', b'exit 0\n')
         valid = (b'{"api_version":1,"product":"demo","engine":"demo","description":"Demo","default_port":8848,'
@@ -204,7 +219,8 @@ class TestDBCTL(unittest.TestCase):
             self.file('adapters/demo/adapter.json', valid.replace(key, replacement))
             self.assertRaises(db.Error, db.adapters, 'demo')
         self.file('adapters/demo/adapter.json', valid)
-        os.chmod(script, 0o666)
+        os.rename(script, script + '.real')
+        os.symlink(script + '.real', script)
         self.assertRaises(db.Error, db.adapters, 'demo')
         bundled = db.adapters('mysql')
         os.symlink(self.path('adapters/demo'), self.path('adapters/mysql'))
