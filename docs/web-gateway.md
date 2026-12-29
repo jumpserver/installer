@@ -152,6 +152,20 @@ python3 scripts/check-web-gateway.py https://jms.example.org --connect-ip 127.0.
 
 Requires Python 3.8+ and curl. Use `--ca /path/to/ca.pem` for a private CA. Add `--sso` or `--razor` when enabled. Use `--no-kael` only for disabled Kael and `--no-koko` for a site without both services. A nonzero exit means at least one failed probe. The script checks Core, its database and Redis, KoKo, `/kael/health/ready`, UI entry points and anonymous API access. It sends no credentials. Verify a real sign-in, WebSocket, asset session and recording separately.
 
+## JumpGate health checks and optional policy files
+
+With the RC8 EE Web image, enabled HTTP pools get active checks by default. The gateway checks endpoints every 10 seconds with a 3 second timeout. It removes a peer after three failures and reinstates it after two successes. These checks run independently of the installer startup checks. Inspect them under Upstreams or Network topology. A customized endpoint or an existing check is preserved during migration.
+
+Single-file deployments need no changes. To separate WAF policy, create `waf.d/core.toml` beside the active `gateway.toml` in `$VOLUME_DIR/jumpgate/config` (or the existing `jumpwaf/config` directory). Put this line **before the first table** in the main file, or extend its existing list.
+
+```toml
+includes = ["waf.d/core.toml"]
+```
+
+Start the fragment with `[route_security.core-api]` to direct new Core API rules there. Keep the fragment directory and files writable by UID 65534, with modes 0700 and 0600 respectively. Leave the generated `.installer-defaults` file unchanged. Run `./jmsctl.sh gateway check` before applying the new layout. Web and CLI publications preserve the file owning each setting.
+
+Preflight and upgrade backups include the main file, template baseline and selected fragments. Only one level of relative paths is supported, with up to 64 fragments and 256 KiB of merged input. Use plain quoted filenames or `waf.d/*.toml` for older Python hosts. An explicit missing file fails preflight. A wildcard can match an empty directory. Stop editing during upgrade. If rollback finds an unexpected wildcard file or an unfinished write, reconcile the directory with the saved configuration before retrying.
+
 ## Recover an installation
 
 - If preflight fails, fix the reported issue and retry. The running version stays in place.
