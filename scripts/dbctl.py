@@ -128,10 +128,11 @@ def external_format(fmt):
     return fmt not in NATIVE and re.match(r'^[a-z][a-z0-9_]{0,63}\Z', fmt)
 
 
-def trusted(path, directory=False):
+def valid_adapter_path(path, directory=False):
     st = os.lstat(path)
-    return (st.st_uid in (0, os.geteuid()) and not st.st_mode & 0o022 and
-            (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 1 << 20))
+    if directory:
+        return stat.S_ISDIR(st.st_mode)
+    return stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 1 << 20
 
 
 def adapters(engine):
@@ -143,7 +144,8 @@ def adapters(engine):
         directory = join(root, product)
         manifest, script = join(directory, 'adapter.json'), join(directory, 'adapter.sh')
         try:
-            if not (trusted(root, True) and trusted(directory, True) and trusted(manifest) and trusted(script)):
+            if not (valid_adapter_path(root, True) and valid_adapter_path(directory, True)
+                    and valid_adapter_path(manifest) and valid_adapter_path(script)):
                 raise ValueError()
             a = json.loads(text(read(manifest)), object_pairs_hook=unique)
             caps = a['capabilities']
@@ -170,7 +172,7 @@ def adapters(engine):
                 raise ValueError()
             result.append(a)
         except (ValueError, TypeError, KeyError, IOError, OSError):
-            raise Error('adapter', 'Invalid or untrusted adapter for ' + product)
+            raise Error('adapter', 'Invalid adapter for ' + product)
     return result
 
 

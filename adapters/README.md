@@ -2,9 +2,11 @@
 
 CE 和 EE 都使用 installer 自带的 `scripts/dbctl.py`，优先使用 Python 3，兼容 Python 2.7。只用标准库，数据库客户端运行在本地 Docker 镜像中。每种产品交付一个目录，其中只有 `adapter.json` 和 `adapter.sh`。用本目录的 [MySQL](mysql/adapter.sh)、[MariaDB](mariadb/adapter.sh) 或 [PostgreSQL](postgresql/adapter.sh) 作为参考。适配者无需 JDMC 源码。
 
+dbctl 加载内置和外置适配包时不检查目录和文件的所有者 UID 或权限位。适配包根目录、产品目录和两个文件均不能使用软链接。脚本在连接数据库时可以读取数据库密码，请只允许可信人员修改适配包。
+
 ## 接入外置数据库
 
-1. 确认 Core 已支持目标引擎。以 `vastbase` 为例，由管理员将两个文件放到 `/etc/jumpserver/dbctl/adapters/vastbase/`。目录和文件应由管理员持有，禁止组或其他用户写入，禁止软链接。第三方包不得覆盖随 installer 发布的官方产品。
+1. 确认 Core 已支持目标引擎。以 `vastbase` 为例，由管理员将两个文件放到 `/etc/jumpserver/dbctl/adapters/vastbase/`。第三方包不得覆盖随 installer 发布的官方产品。
 2. 设置 `DB_ENGINE=vastbase` 和外置库连接信息。预先核准脚本和客户端镜像，确认两种架构可用。在线安装按清单准备首选镜像，离线环境预载镜像。dbctl 运行时只用本地镜像。
 3. 在 installer 根目录执行 `python3 -ESB scripts/dbctl.py check --offline --config /opt/jumpserver/config/config.txt`，通过后去掉 `--offline` 测试连接。在隔离的测试库中通过 `jmsctl.sh backup_db` 和 `jmsctl.sh restore_db` 验证完整流程。
 
