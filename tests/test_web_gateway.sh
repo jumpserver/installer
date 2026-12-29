@@ -3,6 +3,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_helper.sh"
 cd "$TEST_ROOT"
 python3 -B tests/test_jumpgate_streams.py
+python3 -B tests/test_gateway_fragments.py
 printf 'PASS: stream plans, backend handover, trust boundaries and live publication checks\n'
 export JS_CONFIG_DIR="$TEST_TMP_ROOT/gateway-test"
 mkdir -p "$JS_CONFIG_DIR"

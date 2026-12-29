@@ -16,6 +16,7 @@ import time
 
 from gateway_certificates import gm_bundle, site_filename, site_pair, TLCP_FILES
 from gateway_storage import gateway_dir
+import gateway_fragments
 
 SERVICE_ID = 65534
 
@@ -192,12 +193,7 @@ def backup_policy(volume, destination, config=None):
     active = gateway_dir(volume)/"config"
     if not volume.is_absolute() or active.parent.is_symlink() or active.is_symlink():
         raise ValueError("unexpected JumpGate configuration path")
-    files = {}
-    for name in ("gateway.toml", "gateway.toml.installer-defaults"):
-        try:
-            files[name] = read_regular(active/name, 4 * 1024 * 1024)
-        except FileNotFoundError:
-            continue
+    files = gateway_fragments.snapshot(active)
     if config:
         # User input is external to the daemon volume. No generated overlays
         # are needed for disaster recovery, and upgrades never edit this file.
@@ -214,8 +210,7 @@ def backup_policy(volume, destination, config=None):
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         folder = Path(tmp)/"snapshot"
         folder.mkdir(mode=0o700)
-        for name, data in files.items():
-            replace(folder/name, data, 0o600, os.getegid())
+        gateway_fragments.install(folder, files, os.geteuid(), os.getegid())
         os.rename(folder, destination)
     print(f"Gateway policy backup: {destination}")
 
@@ -241,6 +236,10 @@ def restore_policy(volume, source):
     source = Path(source)
     if not active.is_absolute() or active.parent.is_symlink() or active.is_symlink() or source.is_symlink():
         raise ValueError("Invalid policy restore path")
+    files = gateway_fragments.snapshot(source)
+    if any("/" in key for key in files):
+        gateway_fragments.install(active, files, SERVICE_ID, SERVICE_ID, restore=True)
+        return
     for name in ("gateway.toml", "gateway.toml.installer-defaults"):
         if (source/name).exists():
             replace(active/name, read_regular(source/name, 4 * 1024 * 1024), 0o640, SERVICE_ID)
@@ -381,10 +380,7 @@ def check_migration(volume, config, image, https, cert, key, jdmc, server_names,
         active = gateway_dir(volume)/"config"
         if active.is_symlink() or active.parent.is_symlink():
             raise ValueError("unexpected symlink in JumpGate configuration path")
-        for name in ("gateway.toml", "gateway.toml.installer-defaults"):
-            path = active/name
-            if path.is_symlink() or path.exists():
-                replace(conf/name, read_regular(path, 4 * 1024 * 1024), 0o640, SERVICE_ID)
+        gateway_fragments.install(conf, gateway_fragments.snapshot(active), SERVICE_ID, SERVICE_ID)
         if https and https != "0":
             tls_pair(tls, pair, server_names)
         if bundle:
