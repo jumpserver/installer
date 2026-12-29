@@ -307,7 +307,7 @@ printf 'PASS: failed JumpGate backups require explicit confirmation or a prearra
 # JDMC's full-upgrade worker exports AUTO_INSTALL=1 and has no interactive
 # stdin. Exercise image selection and mock the container deployment.
 (
-  export USE_XPACK=1 AUTO_INSTALL=1 VERSION=v5.1.0-ee
+  export USE_XPACK=1 AUTO_INSTALL=1 VERSION=v5.4.0-ee
   listed_image='jumpserver/chen:v3.10.21'
   retire_merged_services() { printf '%s\n' "$1" >>"${BACKUP_EVENTS}"; }
   jdmc_action_result=0
@@ -350,7 +350,22 @@ printf 'PASS: failed JumpGate backups require explicit confirmation or a prearra
 
     : >"$BACKUP_EVENTS"
     (BACKUP_RESULT=0; main) </dev/null >"$test_dir/continue.log" 2>&1
-    assert_eq $'backup\nresources\njdmc-deploy\ngateway\nstop\nmigrations\nremove' "$(cat "$BACKUP_EVENTS")"
+    upgrade_events=$'backup\nresources\njdmc-deploy\ngateway\nstop\nmigrations\nremove'
+    assert_eq "$upgrade_events" "$(cat "$BACKUP_EVENTS")"
+
+    # The executor tags can share one image ID. Only remove the previous release by name.
+    listed_image=$'jumpserver/core:v5.3.0-ee\njumpserver/ansible-executor:v5.3.0\njumpserver/ansible-executor:v5.4.0\njumpserver/ansible-executor:v5.2.1'
+    for response in Y N; do
+      set_config CURRENT_VERSION v5.3.0-ee
+      : >"$BACKUP_EVENTS"
+      (AUTO_INSTALL=0 BACKUP_RESULT=0 main) <<<$'y\n'"$response" >"$test_dir/cleanup.log" 2>&1
+      assert_contains "$(cat "$test_dir/cleanup.log")" 'Do you need to clean up the old version image? [y/N]'
+      expected_events=$upgrade_events
+      if [[ "$response" == Y ]]; then
+        expected_events+=$'\nrmi -f jumpserver/core:v5.3.0-ee\nrmi -f jumpserver/ansible-executor:v5.3.0'
+      fi
+      assert_eq "$expected_events" "$(cat "$BACKUP_EVENTS")"
+    done
   )
   printf 'PASS: JumpGate upgrades wait for a backup before updating JDMC and virtual app resources\n'
 
