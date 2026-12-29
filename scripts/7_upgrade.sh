@@ -605,6 +605,10 @@ function clean_images() {
     log_warn "No images eligible for cleanup in ${namespace} for version ${previous_version}, skipping"
     return 0
   fi
+  if [[ -n "${planned_gateway:-}" ]]; then
+    confirm=n
+    log_warn "Keep the $previous_version images for rollback until you verify the upgraded services."
+  fi
   read_from_input confirm "$(gettext 'Do you need to clean up the old version image')?" "y/n" "${confirm}"
   [[ "${confirm}" == "y" ]] || return 0
   for image in "${old_images[@]}"; do
@@ -823,11 +827,7 @@ function main() {
   }
 
   echo_yellow "\n8. $(gettext 'Cleanup Image')"
-  if [[ -n "$planned_gateway" && "$previous_version" != "$to_version" ]]; then
-    log_warn "The previous release ($previous_version) remains installed until you verify the new application stack. Switching Web engines does not roll back a release or database migration."
-  else
-    clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
-  fi
+  clean_images "${previous_version}" "${to_version}" "$jdmc_warning" || log_warn "Upgrade applied, but cleanup of images for ${previous_version} failed"
 
   echo_yellow "\n9. $(gettext 'Upgrade successfully. You can now restart the program')"
   echo "cd ${PROJECT_DIR}"
