@@ -26,6 +26,7 @@ for edition in ce stale-ce flag-disabled old; do
     assert_eq nginx "$(get_web_gateway)"
     cmd=$(get_docker_compose_cmd_line)
     assert_contains "$cmd" 'compose/web.yml'
+    [[ "$cmd" != *"compose/private-"* ]] || fail "unexpected private overlay for $edition"
     [[ "$cmd" != *jumpgate* ]] || fail "$edition must ignore an EE gateway setting"
     images=$(OFFLINE_IMAGE_SERVICES=web,jumpgate get_images)
     [[ "$images" != *jumpgate* ]] || fail "$edition must never pull the private gateway"
@@ -44,6 +45,7 @@ unset WEB_GATEWAY
   cp "$CONFIG_FILE" "$CONFIG_DIR/before"
   for engine in jumpgate nginx; do
     cmd=$(WEB_GATEWAY="$engine" get_docker_compose_cmd_line)
+    [[ "$cmd" != *"compose/private-"* ]] || fail "unexpected private overlay for $engine"
     if docker compose version >/dev/null 2>&1; then
       gen_safe_config >/dev/null
       ${cmd} --env-file "$CONFIG_FILE" config --format json | python3 -c '
@@ -59,6 +61,56 @@ assert env["SSL_CERTIFICATE_KEY"] == "live/y5.key"
   remove_config SSL_CERTIFICATE_KEY
 )
 printf 'PASS: legacy TLS paths normalized in EE Web Compose and preserved in config.txt\n'
+(
+  export JS_CONFIG_DIR="$TEST_TMP_ROOT/private-gateway"
+  export CONFIG_DIR="$JS_CONFIG_DIR" CONFIG_FILE="$JS_CONFIG_DIR/config.txt"
+  export CONFIG_SAFE_FILE="$JS_CONFIG_DIR/config_safe.txt" COMPOSE_ENV_FILES="$CONFIG_FILE"
+  mkdir -p "$CONFIG_DIR/private-access"
+  cp config-example.txt "$CONFIG_FILE"
+  set_config VOLUME_DIR "$CONFIG_DIR/data"
+  set_config HTTPS_PORT 443
+  set_config SERVER_NAME login.example.org
+  set_config JUMPGATE_SSO_ORIGIN https://login.example.org
+  set_config WEB_GATEWAY jumpgate
+  set_config PRIVATE_ACCESS_VIP 10.203.77.1
+  set_config CURRENT_VERSION "$VERSION"
+  gen_safe_config >/dev/null
+  # Shell overrides must not change the policy chosen by the installer.
+  export PRIVATE_ACCESS_MODE=private
+  ordinary=$(get_docker_compose_cmd_line)
+  [[ "$ordinary" != *"compose/private-"* ]] || fail 'an export enabled private access'
+  set_config PRIVATE_ACCESS_MODE pilot
+  if get_docker_compose_cmd_line >/dev/null 2>&1; then fail 'unprovisioned pilot'; fi
+  touch "$CONFIG_DIR/private-access/active"
+  pilot=$(get_docker_compose_cmd_line)
+  assert_contains "$pilot" 'compose/private-access.yml'
+  [[ "$pilot" != *'compose/private-only.yml'* ]] || fail 'pilot closed public ports'
+  if WEB_GATEWAY=nginx get_docker_compose_cmd_line >/dev/null 2>&1; then fail 'pilot allowed nginx'; fi
+  if docker compose version >/dev/null 2>&1; then
+    ${ordinary} config --format json >"$CONFIG_DIR/ordinary.json"
+    ${pilot} config --format json >"$CONFIG_DIR/pilot.json"
+    python3 - "$CONFIG_DIR" <<'PY'
+import json, sys
+from pathlib import Path
+base, pilot = [json.loads((Path(sys.argv[1]) / name).read_text())["services"]
+               for name in ("ordinary.json", "pilot.json")]
+assert base.keys() == pilot.keys() and "private-auth" not in pilot
+assert base["core"]["image"] == pilot["core"]["image"]
+assert "JMS_PRIVATE_ACCESS_CONFIG" not in base["core"]["environment"]
+assert pilot["core"]["environment"]["JMS_PRIVATE_ACCESS_MODE"] == "pilot"
+assert all(base[k].get("ports") == pilot[k].get("ports") for k in base)
+PY
+    set_config PRIVATE_ACCESS_MODE private
+    export PRIVATE_ACCESS_MODE=pilot
+    if get_docker_compose_cmd_line >/dev/null 2>&1; then fail 'private-only without verification'; fi
+    touch "$CONFIG_DIR/private-access/private-only"
+    private=$(get_docker_compose_cmd_line)
+    ${private} config --format json | python3 scripts/check-private-access-ports.py
+    set_config PRIVATE_ACCESS_MODE off
+    if get_docker_compose_cmd_line >/dev/null 2>&1; then fail 'silent public fallback'; fi
+  fi
+)
+printf 'PASS: private access requires explicit activation and preserves ordinary mappings in pilot mode\n'
 # A live pilot must retain its mounts and old variables on first upgrade.
 (
   export JS_CONFIG_DIR="$TEST_TMP_ROOT/legacy-gateway"

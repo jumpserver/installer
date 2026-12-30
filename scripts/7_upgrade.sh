@@ -721,6 +721,7 @@ function main() {
   echo
   previous_version=$(get_config CURRENT_VERSION)
   verify_upgrade_version "${previous_version}" || exit 1
+  private_access_guard || exit 1
   echo
   check_compose_install || exit 1
 
@@ -759,6 +760,14 @@ function main() {
 
   echo_yellow "\n5. $(gettext 'Update Configuration File')"
   update_config_if_need
+  if [[ "$(get_config PRIVATE_ACCESS_MODE off)" != off ]]; then
+    if [[ "$previous_version" != "$VERSION" && -n "$(get_config PRIVATE_ACCESS_CORE_IMAGE)" ]]; then
+      remove_config PRIVATE_ACCESS_CORE_IMAGE || exit 1
+    fi
+    sh "$PROJECT_DIR/assets/private-access/install.sh" || exit 1
+    systemctl enable jms-private-access || exit 1
+    systemctl restart jms-private-access || exit 1
+  fi
   if [[ -n "$planned_gateway" ]]; then persist_web_gateway || exit 1; fi
   if [[ "$(get_config CELERY_ENABLED)" == 0 || "$(get_config CORE_ENABLED)" == 0 ]]; then
     log_warn "Core and Celery now share CORE_ENABLED. Review this node's role before starting the upgraded deployment."

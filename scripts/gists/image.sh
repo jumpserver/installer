@@ -96,6 +96,12 @@ function get_image_mappings() {
 
   use_xpack=$(get_config_or_env USE_XPACK)
   namespace=$(get_image_namespace)
+  if [[ ${image_scope:-all} == private-access ]]; then
+    # JDMC needs both images before it may stop a node with private ingress.
+    emit_app_image_mapping core "$namespace"
+    emit_app_image_mapping web "$namespace"
+    return
+  fi
   if [[ ${image_scope:-all} == jdmc ]]; then
     emit_app_image_mapping jdmc "$namespace"
     return

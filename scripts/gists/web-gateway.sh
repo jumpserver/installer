@@ -138,8 +138,52 @@ function gateway_prepare_files() {
     "$jdmc" "$(get_config_or_env SERVER_NAME)"
 }
 
+# Private ingress is a persistent publication policy. Reject incompatible
+# targets while the currently installed services are still running.
+function private_access_guard() {
+  local mode dir
+  mode=$(get_config PRIVATE_ACCESS_MODE off) || return 1
+  dir="${CONFIG_DIR:-/opt/jumpserver/config}/private-access"
+  if [[ -e "$dir/pending" ]]; then
+    log_error "Confirm or roll back the pending private-access cutover first."
+    return 1
+  fi
+  if [[ -e "$dir/private-only" && "$mode" != private ]]; then
+    log_error "Private-only mode cannot be disabled through config.txt."
+    return 1
+  fi
+  [[ "${mode:-off}" != off ]] || return 0
+  if [[ ! "$mode" =~ ^(pilot|private)$ || ! -f "$dir/active" ||
+        ( "$mode" == private && ! -f "$dir/private-only" ) ]] ||
+      ! gateway_enabled || [[ "$(get_web_gateway)" != jumpgate || "$(get_config HTTPS_PORT)" != 443 ]]; then
+    log_error "Private access requires a configured EE JumpGate with HTTPS 443."
+    return 1
+  fi
+  [[ -f "$PROJECT_DIR/assets/private-access/gateway.py" && -f "$PROJECT_DIR/compose/private-only.yml" ]] ||
+    { log_error "This release lacks the private access service"; return 1; }
+}
+
+function check_private_access_upgrade() {
+  local image cfg core
+  private_access_guard || return 1
+  [[ "$(get_config PRIVATE_ACCESS_MODE off)" != off ]] || return 0
+  sh "$PROJECT_DIR/assets/private-access/install.sh" --check || return 1
+  image=$(gateway_image) || return 1
+  cfg=$(get_docker_compose_cmd_line) || return 1
+  core=$(${cfg} config --format json | python3 -c 'import json,sys;print(json.load(sys.stdin)["services"]["core"]["image"])') || return 1
+  docker run --rm --network none --pull never --entrypoint /bin/sh "$core" -ec \
+    'test -f /opt/jumpserver/apps/authentication/api/private_access.py &&
+     test -f /opt/jumpserver/apps/authentication/migrations/0017_private_access_lease.py' ||
+    { log_error "Target Core lacks the private access API or migration"; return 1; }
+  python3 -B "$SCRIPT_DIR/prepare-private-access.py" --check --config "$CONFIG_DIR" \
+    --volume "$(get_config_or_env VOLUME_DIR)" --image "$image" --host "$(get_config SERVER_NAME)" \
+    --endpoint "$(get_config PRIVATE_ACCESS_ENDPOINT)" --group "$(get_config PRIVATE_ACCESS_GROUP)" \
+    --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)" || return 1
+}
+
 function check_web_gateway() {
   local image version issue
+  check_private_access_upgrade || return 1
   gateway_enabled || return 0
   issue=$(gateway_incompatibility) || return 1
   if [[ -n "$issue" ]]; then log_error "$issue"; return 1; fi
@@ -177,6 +221,7 @@ function check_web_gateway() {
 function plan_web_gateway() {
   local current mounts path volume
   planned_gateway=''
+  private_access_guard || return 1
   gateway_enabled || return 0
   current=$(live_gateway) || return 1
   if [[ "${1:-}" == upgrade ]]; then gateway_before_upgrade=$current; fi
@@ -204,7 +249,13 @@ function plan_web_gateway() {
     # Check the actual site files and callback trust without Docker first.
     local site
     site=$(gateway_prepare_files --check-site "") || return 1
-    if [[ "$site" == tlcp ]]; then
+    if [[ "$(get_config PRIVATE_ACCESS_MODE off)" != off ]]; then
+      # JDMC may shut down the old stack right after this preflight. Validate
+      # the merged publication policy and both target images before that.
+      get_docker_compose_cmd_line >/dev/null || return 1
+      bash "$SCRIPT_DIR/3_load_images.sh" "$VERSION" private-access || return 1
+      check_web_gateway || return 1
+    elif [[ "$site" == tlcp ]]; then
       # Validate real SM2 material in the target engine before JDMC stops anything.
       bash "$SCRIPT_DIR/3_load_images.sh" --gateway-only || return 1
       check_web_gateway || return 1
@@ -286,6 +337,9 @@ function apply_gateway() {
     fi
     if gateway_core_issuer_mount "$desired"; then
       desired_origin=$(get_config_or_env JUMPGATE_SSO_ORIGIN)
+      if [[ "$(get_config PRIVATE_ACCESS_MODE off)" == private ]]; then
+        desired_origin="https://$(get_config PRIVATE_ACCESS_VIP)"
+      fi
       desired_mount="$(get_config_or_env VOLUME_DIR)/$(gateway_data_name)/sso:false" || return 1
     fi
   fi
@@ -362,6 +416,13 @@ function finish_web_gateway() {
 # upgrade or silently replace a failed JumpGate with a less restrictive engine.
 function switch_web_gateway() (
   local target=$1 old previous configured image planned_gateway current active_id local_id
+  local private_mode
+  private_mode=$(get_config PRIVATE_ACCESS_MODE off) || return 1
+  private_access_guard || return 1
+  if [[ "$target" == nginx && "${private_mode:-off}" != off ]]; then
+    log_error 'Disable private access explicitly before switching to NGINX'
+    return 1
+  fi
   gateway_lock || return 1
   current=$(get_config CURRENT_VERSION)
   if [[ "$current" != "$VERSION" ]]; then

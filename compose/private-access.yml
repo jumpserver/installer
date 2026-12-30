@@ -1,0 +1,25 @@
+services:
+  core:
+    image: ${PRIVATE_ACCESS_CORE_IMAGE:-${NAMESPACE:-jumpserver}/core:${VERSION}}
+    environment:
+      JMS_PRIVATE_ACCESS_CONFIG: /run/private-access/core.json
+      # Select the policy through the validated overlay, never through a shell export.
+      JMS_PRIVATE_ACCESS_MODE: pilot
+      DOMAINS: "${DOMAINS:-${SERVER_NAME}},${PRIVATE_ACCESS_VIP:?}:443"
+    volumes:
+      - type: bind
+        source: ${VOLUME_DIR}/${JMS_GATEWAY_DIR:-jumpgate}/private-access/core.json
+        target: /run/private-access/core.json
+        read_only: true
+        bind:
+          create_host_path: false
+  web:
+    environment:
+      JUMPGATE_PRIVATE_ACCESS_MONITOR: "1"
+    volumes:
+      - type: bind
+        source: /run/jumpwaf-vpn
+        target: /run/jumpwaf-vpn
+        read_only: true
+        bind:
+          create_host_path: false

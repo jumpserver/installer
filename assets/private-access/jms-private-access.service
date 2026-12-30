@@ -1,0 +1,22 @@
+[Unit]
+Description=JumpServer WireGuard private access gateway
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/jumpserver/private-access/gateway.env
+ExecStart=/usr/bin/python3 /usr/local/lib/jumpserver/private-access/gateway.py --container ${BUSINESS_CONTAINER} --pool ${PEER_POOL} --vip ${SERVICE_VIP} --port ${UDP_PORT} --core-container ${CORE_CONTAINER} --token-file /etc/jumpserver/private-access/snapshot.token --key-file /etc/jumpserver/private-access/wireguard.key --publish-status
+Restart=always
+RestartSec=3
+UMask=0077
+RuntimeDirectory=jms-private-access
+RuntimeDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=-/run/jumpwaf-vpn
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
