@@ -347,7 +347,14 @@ function get_docker_compose_cmd_line() {
     if [[ "$(get_config CURRENT_VERSION)" != "$VERSION" ]]; then
       cmd="env PRIVATE_ACCESS_CORE_IMAGE= $cmd"
     fi
-    cmd+=" -f compose/private-access.yml"
+    local private_vip
+    private_vip=$(get_config PRIVATE_ACCESS_VIP) || return 1
+    [[ "$private_vip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || {
+      log_error "Invalid private access VIP" >&2
+      return 1
+    }
+    # Pin the same authority for Core, Web and the cutover plan.
+    cmd="env PRIVATE_ACCESS_VIP=$private_vip $cmd -f compose/private-access.yml"
     if [[ "$mode" == private ]]; then
       [[ -f "$CONFIG_DIR/private-access/private-only" ]] || {
         log_error "Direct change to private-only mode blocked. Verify the pilot before cutover." >&2

@@ -44,6 +44,7 @@ class CutoverTests(unittest.TestCase):
             }},
             "core": {"environment": {
                 "JMS_PRIVATE_ACCESS_CONFIG": "/run/private-access/core.json",
+                "JMS_PRIVATE_ACCESS_VIP": VIP, "JMS_PRIVATE_ACCESS_GATEWAY": "jms_web",
                 "JMS_PRIVATE_ACCESS_MODE": "private", "JMS_JUMPGATE_SSO_ORIGIN": f"https://{VIP}"}},
             "koko": {}, "razor": {}, "xrdp": {},
         }
@@ -55,6 +56,8 @@ class CutoverTests(unittest.TestCase):
                 validate(bad)
         for name, field, value in (
             ("core", "JMS_PRIVATE_ACCESS_MODE", "pilot"),
+            ("core", "JMS_PRIVATE_ACCESS_VIP", "10.203.77.9"),
+            ("core", "JMS_PRIVATE_ACCESS_GATEWAY", "public"),
             ("core", "JMS_JUMPGATE_SSO_ORIGIN", "https://public.example"),
             ("web", "JUMPGATE_STREAMS", '{"custom": {}}'),
             ("web", "JMS_WEB_ENGINE", "nginx"),

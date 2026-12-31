@@ -48,7 +48,7 @@ def gateway_settings(path):
     return settings
 
 
-def validate_network(gateway, endpoint):
+def validate_network(gateway, endpoint, trusted_proxies="", expected_vip=None):
     net = ipaddress.IPv4Network(gateway["PEER_POOL"])
     vip = ipaddress.IPv4Address(gateway["SERVICE_VIP"])
     private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -57,9 +57,14 @@ def validate_network(gateway, endpoint):
             and vip in net and vip not in (net.network_address, net.broadcast_address),
             "expected a canonical private /24 through /30 and a usable VIP in that pool")
     host, port = endpoint.rsplit(":", 1)
+    require(expected_vip is None or str(vip) == expected_vip, "private access VIP differs from the gateway")
+    for cidr in trusted_proxies.replace(",", " ").split():
+        proxy = ipaddress.ip_network(cidr)
+        if proxy.version == 4:
+            require(not net.overlaps(proxy), "the client pool overlaps a trusted proxy network")
     addr = ipaddress.IPv4Address(host)
     require(port == gateway["UDP_PORT"] and 1 <= int(port) <= 65535 and str(int(port)) == port
-            and 0 < addr.packed[0] < 224 and addr not in net,
+            and 0 < addr.packed[0] < 224 and not addr.is_loopback and not addr.is_link_local and addr not in net,
             "expected an external IPv4 endpoint with the gateway UDP port")
     return net, vip
 
@@ -86,7 +91,7 @@ def encode(data):
 def documents(args):
     root = args.config / "private-access"
     gateway = gateway_settings(HOST / "gateway.env")
-    net, vip = validate_network(gateway, args.endpoint)
+    net, vip = validate_network(gateway, args.endpoint, args.trusted_proxies, args.vip)
     for subnet in args.subnet:
         if subnet:
             require(not net.overlaps(ipaddress.ip_network(subnet)), "the client pool overlaps a Docker network")
@@ -169,6 +174,8 @@ def main():
     for field in ("image", "host", "endpoint", "group"):
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--subnet", action="append", default=[])
+    parser.add_argument("--trusted-proxies", default="")
+    parser.add_argument("--vip")
     parser.add_argument("--seconds", type=int, default=120)
     prepare(parser.parse_args())
 

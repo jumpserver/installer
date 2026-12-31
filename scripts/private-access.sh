@@ -22,6 +22,7 @@ snapshot() {
 verify_site() {
   python3 "$SCRIPT_DIR/prepare-private-access.py" --check --config "$CONFIG_DIR" --volume "$base" \
     --image "$(gateway_image)" --host "$host" --endpoint "$(get_config PRIVATE_ACCESS_ENDPOINT)" \
+    --vip "$vip" --trusted-proxies "$(private_access_trusted_proxies)" \
     --group "$(get_config PRIVATE_ACCESS_GROUP)" --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)"
 }
 auth_health() {
@@ -193,6 +194,7 @@ docker exec -e "GROUP_ID=$group" jms_core python apps/manage.py shell -c 'import
 sh "$PROJECT_DIR/assets/private-access/install.sh"
 vip=$(sed -n 's/^SERVICE_VIP=//p' "$conf/gateway.env")
 python3 "$SCRIPT_DIR/prepare-private-access.py" --config "$CONFIG_DIR" --volume "$base" --image "$(gateway_image)" \
+  --vip "$vip" --trusted-proxies "$(private_access_trusted_proxies)" \
   --host "$host" --endpoint "$endpoint" --group "$group" --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)"
 backup=$(mktemp "$CONFIG_DIR/private-access/.config.XXXXXX")
 cp "$CONFIG_FILE" "$backup"

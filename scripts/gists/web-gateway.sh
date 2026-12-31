@@ -138,6 +138,14 @@ function gateway_prepare_files() {
     "$jdmc" "$(get_config_or_env SERVER_NAME)"
 }
 
+# Match Web's effective trust list. A disabled LB may leave historical CIDRs
+# in config.txt, including the old JUMPWAF_TRUSTED_PROXIES spelling.
+function private_access_trusted_proxies() {
+  if [[ "$(get_config_or_env USE_LB 1)" == 0 ]]; then
+    get_config_or_env JUMPGATE_TRUSTED_PROXIES
+  fi
+}
+
 # Private ingress is a persistent publication policy. Reject incompatible
 # targets while the currently installed services are still running.
 function private_access_guard() {
@@ -178,6 +186,7 @@ function check_private_access_upgrade() {
   python3 -B "$SCRIPT_DIR/prepare-private-access.py" --check --config "$CONFIG_DIR" \
     --volume "$(get_config_or_env VOLUME_DIR)" --image "$image" --host "$(get_config SERVER_NAME)" \
     --endpoint "$(get_config PRIVATE_ACCESS_ENDPOINT)" --group "$(get_config PRIVATE_ACCESS_GROUP)" \
+    --vip "$(get_config PRIVATE_ACCESS_VIP)" --trusted-proxies "$(private_access_trusted_proxies)" \
     --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)" || return 1
 }
 
