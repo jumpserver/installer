@@ -185,7 +185,7 @@ def container_ports(container):
     return service_ports(json.loads(plans[0]))
 
 
-def filter_rules(vip, replace, ports):
+def filter_rules(vip, replace, ports, net):
     allowed = ", ".join(map(str, ports))
     # Run before Docker's DNAT. Filter every packet, including established flows.
     prefix = f"delete table inet {TABLE}\n" if replace else ""
@@ -195,6 +195,7 @@ def filter_rules(vip, replace, ports):
       chain ingress {{
         type filter hook prerouting priority -300; policy accept;
         iifname != "{IFACE}" ip daddr {vip} drop
+        iifname != "{IFACE}" ip saddr {net} drop
         iifname "{IFACE}" ip saddr @live4 ip daddr {vip} tcp dport {{ {allowed} }} accept
         iifname "{IFACE}" drop
       }}
@@ -271,7 +272,7 @@ class Gateway:
             if dst != "default" and row.get("dev") != IFACE and self.net.overlaps(ipaddress.IPv4Network(dst, strict=False)):
                 raise ValueError("peer pool overlaps an existing business-container route")
 
-        self.cmd("nft", "-f", "-", stdin=filter_rules(self.vip, exists, self.ports))
+        self.cmd("nft", "-f", "-", stdin=filter_rules(self.vip, exists, self.ports, self.net))
         self.table_owned = True
         if old:
             self.cmd("ip", "link", "del", "dev", IFACE)
