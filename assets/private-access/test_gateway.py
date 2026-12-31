@@ -92,7 +92,8 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("add element", calls[4].kwargs["stdin"])
 
     def test_filter_is_per_interface(self):
-        rules = filter_rules(self.vip, False, (443, 2222))
+        rules = filter_rules(self.vip, False, (443, 2222), self.net)
+        self.assertIn(f'iifname != "{IFACE}" ip saddr {self.net} drop', rules)
         self.assertIn('iifname "jms-pa0" drop', rules)
         self.assertIn('oifname "jms-pa0" drop', rules)
         self.assertIn('tcp dport { 443, 2222 }', rules)

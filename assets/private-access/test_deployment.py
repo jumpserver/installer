@@ -17,8 +17,13 @@ class DeploymentTests(unittest.TestCase):
         validate = PREP["validate_network"]
         net, vip = validate(gw, "192.0.2.5:443")
         self.assertIn(vip, net)
+        validate(gw, "192.0.2.5:443", "192.0.2.0/24,2001:db8::/64", str(vip))
+        with self.assertRaises(ValueError):
+            validate(gw, "192.0.2.5:443", "192.0.2.0/24,10.0.0.0/8")
+        with self.assertRaises(ValueError):
+            validate(gw, "192.0.2.5:443", expected_vip="10.203.77.4")
         for endpoint in ("example.test:443", "0.0.0.0:443", "0.1.2.3:443", "240.1.2.3:443",
-                         "10.203.77.2:443", "192.0.2.5:0", "192.0.2.5:8443"):
+                         "127.0.0.2:443", "169.254.25.9:443", "10.203.77.2:443", "192.0.2.5:0", "192.0.2.5:8443"):
             with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
                 validate(gw, endpoint)
         for cidr in ("10.203.77.2/24", "10.203.77.0/31", "10.203.76.0/23", "10.203.78.0/24", "192.0.2.0/24"):

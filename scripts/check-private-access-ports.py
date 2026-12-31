@@ -18,7 +18,9 @@ def validate_plan(services):
             ["/usr/local/bin/jumpgate", "serve", "/etc/jumpgate/auth.toml"]):
         raise ValueError("expected the isolated authentication listener and private JumpGate")
     vip = ipaddress.IPv4Address(web_env["JUMPGATE_SSO_ORIGIN"].removeprefix("https://"))
-    if core_env.get("JMS_JUMPGATE_SSO_ORIGIN") != f"https://{vip}" or not vip.is_private:
+    if (core_env.get("JMS_JUMPGATE_SSO_ORIGIN") != f"https://{vip}" or not vip.is_private
+            or core_env.get("JMS_PRIVATE_ACCESS_VIP") != str(vip)
+            or core_env.get("JMS_PRIVATE_ACCESS_GATEWAY") != "jms_web"):
         raise ValueError("private Core and Web must agree on the VIP")
     access = runpy.run_path(str(Path(__file__).resolve().parents[1] / "assets/private-access/gateway.py"))
     access["service_ports"](json.loads(web_env["JUMPGATE_STREAMS"]), strict=True)

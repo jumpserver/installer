@@ -82,6 +82,7 @@ printf 'PASS: legacy TLS paths normalized in EE Web Compose and preserved in con
   set_config PRIVATE_ACCESS_MODE pilot
   if get_docker_compose_cmd_line >/dev/null 2>&1; then fail 'unprovisioned pilot'; fi
   touch "$CONFIG_DIR/private-access/active"
+  export PRIVATE_ACCESS_VIP=10.203.77.99
   pilot=$(get_docker_compose_cmd_line)
   assert_contains "$pilot" 'compose/private-access.yml'
   [[ "$pilot" != *'compose/private-only.yml'* ]] || fail 'pilot closed public ports'
@@ -97,7 +98,11 @@ base, pilot = [json.loads((Path(sys.argv[1]) / name).read_text())["services"]
 assert base.keys() == pilot.keys() and "private-auth" not in pilot
 assert base["core"]["image"] == pilot["core"]["image"]
 assert "JMS_PRIVATE_ACCESS_CONFIG" not in base["core"]["environment"]
+assert "JMS_PRIVATE_ACCESS_VIP" not in base["core"]["environment"]
+assert "JMS_PRIVATE_ACCESS_GATEWAY" not in base["core"]["environment"]
 assert pilot["core"]["environment"]["JMS_PRIVATE_ACCESS_MODE"] == "pilot"
+assert pilot["core"]["environment"]["JMS_PRIVATE_ACCESS_VIP"] == "10.203.77.1"
+assert pilot["core"]["environment"]["JMS_PRIVATE_ACCESS_GATEWAY"] == "jms_web"
 assert all(base[k].get("ports") == pilot[k].get("ports") for k in base)
 PY
     set_config PRIVATE_ACCESS_MODE private
@@ -130,6 +135,8 @@ printf 'PASS: private access requires explicit activation and preserves ordinary
   assert_eq jumpgate "$(get_web_gateway)"
   assert_eq jumpwaf "$(gateway_data_name)"
   assert_eq 192.0.2.50/32 "$(get_config_or_env JUMPGATE_TRUSTED_PROXIES)"
+  assert_eq 192.0.2.50/32 "$(USE_LB=0 private_access_trusted_proxies)"
+  assert_eq '' "$(USE_LB=1 private_access_trusted_proxies)"
   assert_eq '' "$(JUMPGATE_TRUSTED_PROXIES= get_config_or_env JUMPGATE_TRUSTED_PROXIES)"
   cmd=$(get_docker_compose_cmd_line)
   assert_contains "$cmd" "JMS_GATEWAY_DIR=jumpwaf"

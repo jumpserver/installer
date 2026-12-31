@@ -5,6 +5,8 @@ services:
       JMS_PRIVATE_ACCESS_CONFIG: /run/private-access/core.json
       # Select the policy through the validated overlay, never through a shell export.
       JMS_PRIVATE_ACCESS_MODE: pilot
+      JMS_PRIVATE_ACCESS_VIP: "${PRIVATE_ACCESS_VIP:?}"
+      JMS_PRIVATE_ACCESS_GATEWAY: jms_web
       DOMAINS: "${DOMAINS:-${SERVER_NAME}},${PRIVATE_ACCESS_VIP:?}:443"
     volumes:
       - type: bind
