@@ -8,6 +8,18 @@ import re
 
 STATIC_ROOTS = "/auth-static:/opt/private-access/guide:/opt/private-access/download:/opt/private-access/download/client"
 
+# Retain the exact preview template only for migration of deployed guides.
+PREVIEW_ACCEPT = r"""    const html = /(?:^|,)\s*(?:text\/html|application\/xhtml\+xml)\s*(?:[,;]|$)/i;
+    if (!mode && !html.test(h.get("Accept") || "")) return "allow";"""
+ACCEPT = r"""    if (!mode) {
+        const html = (h.get("Accept") || "").split(",").some(value => {
+            const [type, ...params] = value.split(";");
+            return /^(text\/html|application\/xhtml\+xml)$/i.test(type.trim()) &&
+                !params.some(p => /^\s*q\s*=\s*0(?:\.0*)?\s*$/i.test(p));
+        });
+        if (!html) return "allow";
+    }"""
+
 # Only unmatched requests reach this local route. The fallback has no upstream.
 # Fetch metadata describes the type of response to send, never authorization.
 NAVIGATION = r"""
@@ -22,8 +34,7 @@ function onRequest(req) {
     const mode = h.get("Sec-Fetch-Mode");
     const dest = h.get("Sec-Fetch-Dest");
     if ((mode && mode !== "navigate") || (dest && dest !== "document")) return "allow";
-    const html = /(?:^|,)\s*(?:text\/html|application\/xhtml\+xml)\s*(?:[,;]|$)/i;
-    if (!mode && !html.test(h.get("Accept") || "")) return "allow";
+""" + ACCEPT + r"""
     return new Response("", {status: 302, headers: {Location: "/"}});
 }
 '''
@@ -158,6 +169,12 @@ action = "block"
 conditions = [{{field = "path", op = "equals", value = "{path}", negate = true}}]
 """
     return config + (guide_routes(host) if guide else "")
+
+
+def generated_configs(host):
+    """Only exact, same-host installer output may be migrated."""
+    guide = render(host, guide=True)
+    return (render(host).encode(), guide.encode(), guide.replace(ACCEPT, PREVIEW_ACCEPT).encode())
 
 
 if __name__ == "__main__":

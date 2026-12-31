@@ -1,6 +1,9 @@
 import copy
 import json
 import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +91,91 @@ class DeploymentTests(unittest.TestCase):
                 (root / "core.json").write_bytes(b"changed")
                 with self.assertRaises(ValueError):
                     PREP["validate_installed"](root, files, host)
+
+    def test_check_upgrade_and_refresh_both_directions(self):
+        host = "login.example.org"
+        legacy, guide, preview = EDGE["generated_configs"](host)
+        main = PREP["main"]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "private-access"
+            (dest / "tls").mkdir(parents=True)
+            (dest / "active").touch()
+            path = dest / "auth.toml"
+            args = ["prepare", "--config", tmp, "--volume", tmp, "--image", "test",
+                    "--host", host, "--endpoint", "test", "--group", "test"]
+
+            def run(flag):
+                with patch.object(sys, "argv", [*args, flag]):
+                    main()
+
+            web = dict(PREP["WEB"], gateway_dir=Path,
+                       replace=lambda file, data, *_: file.write_bytes(data))
+            for old, target in ((legacy, guide), (guide, legacy), (preview, guide)):
+                path.write_bytes(old)
+                files = {"auth.toml": (target, 0o640, 65534)}
+                owner_info = SimpleNamespace(st_uid=0, st_gid=65534, st_mode=0o640)
+                with patch.dict(main.__globals__, STATUS=Path(tmp), WEB=web,
+                                documents=lambda *_: files), patch("os.geteuid", return_value=0), \
+                        patch.object(Path, "lstat", return_value=owner_info), \
+                        patch.dict(main.__globals__, verify_auth=lambda *_: None):
+                    run("--check-upgrade")
+                    self.assertEqual(path.read_bytes(), old)
+                    with self.assertRaisesRegex(ValueError, "auth.toml does not match"):
+                        run("--check")
+                    with patch("subprocess.check_output", return_value=b"{"), \
+                            patch.dict(main.__globals__, verify_auth=lambda image, _: PREP["guide_arguments"](image)):
+                        for option in ("--check-upgrade", "--refresh-auth"):
+                            with self.assertRaises(ValueError):
+                                run(option)
+                            self.assertEqual(path.read_bytes(), old)
+                    run("--refresh-auth")
+                    self.assertEqual(path.read_bytes(), target)
+                    run("--check")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux image stat command")
+    def test_image_package_files_before_upgrade(self):
+        manifest = {"schema": 1, "version": "5.4.0", "channel": "release", "clients": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "guide").mkdir()
+            (root / "guide/index.html").write_text("guide")
+            (root / "download/client").mkdir(parents=True)
+            for name in ("guide.js", "guide.css", "languages.js", "mark.svg", "network.svg", "manifest.json"):
+                (root / "download" / name).write_text("test")
+
+            def check():
+                with patch("subprocess.check_output", return_value=json.dumps(manifest).encode()):
+                    args = PREP["guide_arguments"]("ee")
+                return subprocess.run(["/bin/sh", "-ec", PREP["CHECK_GUIDE"], "check", *args],
+                                      cwd=root, capture_output=True).returncode == 0
+
+            self.assertTrue(check())
+            manifest["clients"].append({"platform": "macos-arm64", "bytes": 3,
+                                        "file": "Client.pkg", "sha256": "f" * 64})
+            self.assertFalse(check())
+            package = root / "download/client/Client.pkg"
+            package.write_bytes(b"ab")
+            self.assertFalse(check())
+            package.write_bytes(b"abc")
+            self.assertTrue(check())
+
+    @unittest.skipUnless(shutil.which("node"), "Node needed to exercise the navigation Worker")
+    def test_navigation_respects_accept_quality(self):
+        worker = EDGE["NAVIGATION"].split("'''")[1]
+        script = """
+        const assert = require("node:assert/strict");
+        class Response { constructor(_, options) { this.status = options.status; } }
+        function status(accept) {
+            const headers = new Map([["Accept", accept]]);
+            const res = onRequest({method: "GET", path: "/ui/", headers});
+            return res.status || res;
+        }
+        assert.equal(status("application/json, text/html;q=0"), "allow");
+        assert.equal(status("text/html; charset=utf-8; Q=0.000, */*"), "allow");
+        assert.equal(status("text/html;q=0.1"), 302);
+        assert.equal(status("text/html;q=0, application/xhtml+xml"), 302);
+        """
+        subprocess.run(["node", "-e", worker + script], check=True)
 
     def test_manifest_requires_consistent_version_and_platforms(self):
         validate = HEALTH["guide_packages"]

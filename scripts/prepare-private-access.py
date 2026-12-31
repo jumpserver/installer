@@ -17,7 +17,10 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 WEB = runpy.run_path(str(SCRIPTS / "jumpgate-prepare.py"))
 AUTH = runpy.run_path(str(SCRIPTS / "render-private-access-edge.py"))
+HEALTH = runpy.run_path(str(SCRIPTS / "private-access-health.py"))
 LIMIT = 256 * 1024
+RUN_ISOLATED = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534"]
 GID = WEB["SERVICE_ID"]
 HOST = Path("/etc/jumpserver/private-access")
 STATUS = Path("/run/jumpwaf-vpn")
@@ -151,6 +154,39 @@ def documents(args, network=None):
     }
 
 
+CHECK_GUIDE = """
+for file in guide/index.html download/manifest.json download/guide.js download/guide.css \
+            download/languages.js download/mark.svg download/network.svg; do
+    test -r "$file" && test -s "$file" || exit 1
+done
+test -d download/client
+while [ "$#" -gt 0 ]; do
+    file="download/client/$1"
+    if [ ! -f "$file" ] || [ ! -r "$file" ] || [ -L "$file" ] ||
+       [ "$(stat -c %s "$file")" != "$2" ]; then
+        echo "Missing or invalid private access package: $file" >&2
+        exit 1
+    fi
+    shift 2
+done
+"""
+
+
+def guide_arguments(image):
+    # Read only the bounded index, without mounting any host files. Do not
+    # copy potentially large packages out of the target image.
+    data = subprocess.check_output([*RUN_ISOLATED, "--entrypoint", "/bin/sh", image, "-ec", """
+        cd /opt/private-access/download
+        test -f manifest.json
+        test ! -L manifest.json
+        test "$(stat -c %s manifest.json)" -le "$1"
+        cat manifest.json
+    """, "read-manifest", str(LIMIT)])
+    require(len(data) <= LIMIT, "oversized private access download manifest")
+    clients = HEALTH["guide_packages"](json.loads(data))
+    return [arg for client in clients for arg in (client["file"], str(client["bytes"]))]
+
+
 def verify_auth(image, files):
     # Give this container only the public listener's configuration and certificate.
     with tempfile.TemporaryDirectory(prefix="jms-auth-") as path:
@@ -161,17 +197,10 @@ def verify_auth(image, files):
         command = ["/usr/local/bin/jumpgate", image, "check", "/auth.toml"]
         if b'id = "private-access-guide"' in files["auth.toml"][0]:
             # A label alone is insufficient. Check the artifacts as the runtime user.
-            command = ["/bin/sh", image, "-ec", """
-                cd /opt/private-access
-                for file in guide/index.html download/manifest.json download/guide.js download/guide.css \
-                            download/languages.js download/mark.svg download/network.svg; do
-                    test -r "$file" && test -s "$file" || exit 1
-                done
-                test -d download/client
-                exec /usr/local/bin/jumpgate check /auth.toml
-            """]
-        subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
-                        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534",
+            command = ["/bin/sh", image, "-ec",
+                       "cd /opt/private-access\n" + CHECK_GUIDE + "exec /usr/local/bin/jumpgate check /auth.toml",
+                       "check-packages", *guide_arguments(image)]
+        subprocess.run([*RUN_ISOLATED,
                         "--add-host", "core:127.0.0.1", "--tmpfs", "/auth-static", "-e",
                         "JUMPGATE_STATIC_ROOTS=" + AUTH["STATIC_ROOTS"],
                         "-v", f"{stage}/auth.toml:/auth.toml:ro", "-v", f"{stage}/tls:/tls:ro",
@@ -192,7 +221,7 @@ def validate_installed(dest, files, host):
         # Accept only byte-for-byte installer-generated forms. An operator's
         # custom route or a change of host must still fail preflight.
         if name == "auth.toml" and current != data:
-            require(current in (AUTH["render"](host).encode(), AUTH["render"](host, guide=True).encode()),
+            require(current in AUTH["generated_configs"](host),
                     "inconsistent private access file auth.toml")
             refresh = True
         else:
@@ -212,6 +241,9 @@ def prepare(args):
     if args.check or args.refresh_auth:
         require(marker.is_file() and not marker.is_symlink(), "run jmsctl.sh private-access setup first")
         refresh = validate_installed(dest, files, args.host)
+        if refresh and not (args.refresh_auth or args.check == "upgrade"):
+            raise ValueError("auth.toml does not match the Web image. Restore the matching configuration "
+                             "from backup or complete the release upgrade with jmsctl.sh upgrade.")
     verify_auth(args.image, files)
     if args.refresh_auth:
         if refresh:
@@ -232,7 +264,9 @@ def prepare(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
-    action.add_argument("--check", action="store_true")
+    action.add_argument("--check", dest="check", action="store_const", const="installed")
+    action.add_argument("--check-upgrade", dest="check", action="store_const", const="upgrade",
+                        help="verify a planned upgrade without replacing generated auth routes")
     action.add_argument("--refresh-auth", action="store_true")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--volume", type=Path, required=True)

@@ -192,12 +192,17 @@ function check_private_access_upgrade() {
     'test -f /opt/jumpserver/apps/authentication/api/private_access.py &&
      test -f /opt/jumpserver/apps/authentication/migrations/0017_private_access_lease.py' ||
     { log_error "Target Core lacks the private access API or migration"; return 1; }
-  private_access_auth_config --check || return 1
+  # Only the upgrade flow replaces generated auth routes after migration.
+  if [[ "${1:-}" == upgrade ]]; then
+    private_access_auth_config --check-upgrade || return 1
+  else
+    private_access_auth_config --check || return 1
+  fi
 }
 
 function check_web_gateway() {
   local image version issue
-  check_private_access_upgrade || return 1
+  check_private_access_upgrade "${1:-}" || return 1
   gateway_enabled || return 0
   issue=$(gateway_incompatibility) || return 1
   if [[ -n "$issue" ]]; then log_error "$issue"; return 1; fi
@@ -268,7 +273,7 @@ function plan_web_gateway() {
       # the merged publication policy and both target images before that.
       get_docker_compose_cmd_line >/dev/null || return 1
       bash "$SCRIPT_DIR/3_load_images.sh" "$VERSION" private-access || return 1
-      check_web_gateway || return 1
+      check_web_gateway upgrade || return 1
     elif [[ "$site" == tlcp ]]; then
       # Validate real SM2 material in the target engine before JDMC stops anything.
       bash "$SCRIPT_DIR/3_load_images.sh" --gateway-only || return 1
@@ -276,7 +281,7 @@ function plan_web_gateway() {
     fi
     return 0
   fi
-  check_web_gateway
+  check_web_gateway "${1:-}"
 }
 
 function persist_web_gateway() {
