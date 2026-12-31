@@ -20,13 +20,13 @@ snapshot() {
   systemctl is-active --quiet jms-private-access && python3 "$health" --snapshot "$status" "$vip" "$@"
 }
 verify_site() {
-  python3 "$SCRIPT_DIR/prepare-private-access.py" --check --config "$CONFIG_DIR" --volume "$base" \
-    --image "$(gateway_image)" --host "$host" --endpoint "$(get_config PRIVATE_ACCESS_ENDPOINT)" \
-    --vip "$vip" --trusted-proxies "$(private_access_trusted_proxies)" \
-    --group "$(get_config PRIVATE_ACCESS_GROUP)" --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)"
+  private_access_auth_config --check
 }
 auth_health() {
-  python3 "$health" --auth "$host" "$1" "$base/$(gateway_data_name)/private-access/tls/server.crt" "${@:2}"
+  local dir="$base/$(gateway_data_name)/private-access"
+  local -a options=()
+  if grep -qx 'id = "private-access-guide"' "$dir/auth.toml"; then options+=(--guide); fi
+  python3 "$health" --auth "$host" "$1" "$dir/tls/server.crt" "${options[@]}" "${@:2}"
 }
 validate_runtime() {
   python3 "$SCRIPT_DIR/check-private-access-ports.py" --runtime "$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')"

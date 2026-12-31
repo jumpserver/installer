@@ -171,23 +171,28 @@ function private_access_guard() {
     { log_error "This release lacks the private access service"; return 1; }
 }
 
+function private_access_auth_config() {
+  local image
+  image=$(gateway_image) || return 1
+  python3 -B "$SCRIPT_DIR/prepare-private-access.py" "$1" --config "$CONFIG_DIR" \
+    --volume "$(get_config_or_env VOLUME_DIR)" --image "$image" --host "$(get_config SERVER_NAME)" \
+    --endpoint "$(get_config PRIVATE_ACCESS_ENDPOINT)" --group "$(get_config PRIVATE_ACCESS_GROUP)" \
+    --vip "$(get_config PRIVATE_ACCESS_VIP)" --trusted-proxies "$(private_access_trusted_proxies)" \
+    --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)"
+}
+
 function check_private_access_upgrade() {
-  local image cfg core
+  local cfg core
   private_access_guard || return 1
   [[ "$(get_config PRIVATE_ACCESS_MODE off)" != off ]] || return 0
   sh "$PROJECT_DIR/assets/private-access/install.sh" --check || return 1
-  image=$(gateway_image) || return 1
   cfg=$(get_docker_compose_cmd_line) || return 1
   core=$(${cfg} config --format json | python3 -c 'import json,sys;print(json.load(sys.stdin)["services"]["core"]["image"])') || return 1
   docker run --rm --network none --pull never --entrypoint /bin/sh "$core" -ec \
     'test -f /opt/jumpserver/apps/authentication/api/private_access.py &&
      test -f /opt/jumpserver/apps/authentication/migrations/0017_private_access_lease.py' ||
     { log_error "Target Core lacks the private access API or migration"; return 1; }
-  python3 -B "$SCRIPT_DIR/prepare-private-access.py" --check --config "$CONFIG_DIR" \
-    --volume "$(get_config_or_env VOLUME_DIR)" --image "$image" --host "$(get_config SERVER_NAME)" \
-    --endpoint "$(get_config PRIVATE_ACCESS_ENDPOINT)" --group "$(get_config PRIVATE_ACCESS_GROUP)" \
-    --vip "$(get_config PRIVATE_ACCESS_VIP)" --trusted-proxies "$(private_access_trusted_proxies)" \
-    --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)" || return 1
+  private_access_auth_config --check || return 1
 }
 
 function check_web_gateway() {

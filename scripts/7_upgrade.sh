@@ -796,6 +796,11 @@ function main() {
   remove_config POSTGRESQL_IMAGE || exit 1
   gen_safe_config >/dev/null || exit 1
   db_migrations
+  # The target listener was validated before cutover. Keep the old auth.toml
+  # intact until the old release can no longer be automatically restored.
+  if [[ "$(get_config PRIVATE_ACCESS_MODE off)" != off ]]; then
+    private_access_auth_config --refresh-auth || exit 1
+  fi
 
   echo_yellow "\n7. $(gettext 'Upgrade Docker')"
   # These helpers may cd into scripts/ to install binaries. Recovery runs

@@ -1,12 +1,94 @@
 #!/usr/bin/env python3
-"""Render an authentication-only JumpGate listener for desktop PKCE and local MFA."""
+"""Render the isolated pre-login listener. Business services stay private."""
 import argparse
 import ipaddress
 import json
 import re
 
 
-def render(host):
+STATIC_ROOTS = "/auth-static:/opt/private-access/guide:/opt/private-access/download:/opt/private-access/download/client"
+
+# Only unmatched requests reach this local route. The fallback has no upstream.
+# Fetch metadata describes the type of response to send, never authorization.
+NAVIGATION = r"""
+[workers.private_access_navigation]
+script = '''
+function onRequest(req) {
+    const h = req.headers;
+    if (req.method !== "GET" || h.has("Upgrade") || h.has("Sec-WebSocket-Key") ||
+        h.has("X-Requested-With") || /\/(api|ws|websocket|socket\.io)(\/|$)/i.test(req.path)) {
+        return "allow";
+    }
+    const mode = h.get("Sec-Fetch-Mode");
+    const dest = h.get("Sec-Fetch-Dest");
+    if ((mode && mode !== "navigate") || (dest && dest !== "document")) return "allow";
+    const html = /(?:^|,)\s*(?:text\/html|application\/xhtml\+xml)\s*(?:[,;]|$)/i;
+    if (!mode && !html.test(h.get("Accept") || "")) return "allow";
+    return new Response("", {status: 302, headers: {Location: "/"}});
+}
+'''
+"""
+
+
+def guide_routes(host):
+    # None of these roots contains Core data, the general downloads directory,
+    # or other site files. Never turn the root into a prefix or SPA fallback.
+    routes = []
+    for name, path, directory in (
+        ("guide", "/", "guide"),
+        ("download-page", "/core/download", "guide"),
+        ("downloads", "/download", "download"),
+        ("client", "/download/client", "download/client"),
+    ):
+        headers = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+        if directory == "guide":
+            headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            )
+        if name == "client":
+            headers["Content-Disposition"] = "attachment"
+        rules = ", ".join(f'{{action = "set", name = "{key}", value = "{val}"}}'
+                          for key, val in headers.items())
+        routes.append(f"""
+[[routes]]
+id = "private-access-{name}"
+host = "{host}"
+path_prefix = "{path}"
+exact_path = {"true" if path == "/" else "false"}
+allow_methods = ["GET", "HEAD"]
+response_headers = [{rules}]
+[routes.static_files]
+root = "/opt/private-access/{directory}"
+cache_control = "no-cache"
+""")
+    # Exact "/" and the specific authentication/static prefixes win over "/".
+    # Keep API and WebSocket namespaces outside the navigation worker entirely.
+    for path in ("api", "ws"):
+        routes.append(f"""
+[[routes]]
+id = "private-access-no-{path}"
+host = "{host}"
+path_prefix = "/{path}"
+response = {{status = 404}}
+response_headers = [{{action = "set", name = "Cache-Control", value = "no-store"}}]
+""")
+    routes.append(f"""
+[[routes]]
+id = "private-access-navigation"
+host = "{host}"
+path_prefix = "/"
+worker = "private_access_navigation"
+response = {{status = 404}}
+response_headers = [
+    {{action = "set", name = "Cache-Control", value = "no-store"}},
+    {{action = "set", name = "Referrer-Policy", value = "no-referrer"}},
+]
+""")
+    return "".join(routes) + NAVIGATION
+
+
+def render(host, guide=False):
     if len(host) > 253 or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
                               for label in host.split(".")):
         raise ValueError("expected a lowercase auth hostname or IPv4 address")
@@ -75,10 +157,12 @@ id = "only-{slug}"
 action = "block"
 conditions = [{{field = "path", op = "equals", value = "{path}", negate = true}}]
 """
-    return config
+    return config + (guide_routes(host) if guide else "")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("auth_host")
-    print(render(parser.parse_args().auth_host), end="")
+    parser.add_argument("--guide", action="store_true")
+    args = parser.parse_args()
+    print(render(args.auth_host, args.guide), end="")

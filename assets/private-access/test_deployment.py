@@ -1,17 +1,125 @@
 import copy
 import json
 import runpy
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 PREP = runpy.run_path(str(SCRIPTS / "prepare-private-access.py"))
 EDGE = PREP["AUTH"]
 PORTS = runpy.run_path(str(SCRIPTS / "check-private-access-ports.py"))
+HEALTH = runpy.run_path(str(SCRIPTS / "private-access-health.py"))
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_private_guide_is_local_and_preserves_auth_contract(self):
+        legacy = EDGE["render"]("login.example.org")
+        guide = EDGE["render"]("login.example.org", guide=True)
+        self.assertNotIn("private-access-guide", legacy)
+        self.assertTrue(guide.startswith(legacy))
+        extra = guide[len(legacy):]
+        self.assertNotIn("upstream", extra)
+        self.assertNotIn("/opt/download", extra)
+        self.assertNotIn("spa = true", extra)
+        self.assertIn('path_prefix = "/"\nexact_path = true', extra)
+        self.assertIn('path_prefix = "/download/client"', extra)
+        self.assertIn('name = "Content-Disposition", value = "attachment"', extra)
+        self.assertIn('worker = "private_access_navigation"', extra)
+        self.assertIn('Location: "/"', extra)
+        self.assertIn("Sec-Fetch-Mode", extra)
+        self.assertIn("Sec-WebSocket-Key", extra)
+        self.assertIn("frame-ancestors 'none'", extra)
+        self.assertIn(EDGE["STATIC_ROOTS"], (SCRIPTS.parent / "compose/private-only.yml").read_text())
+        with patch("subprocess.check_output", side_effect=["\n", "0\n", "1\n"]):
+            self.assertFalse(PREP["has_guide"]("legacy"))
+            self.assertFalse(PREP["has_guide"]("disabled"))
+            self.assertTrue(PREP["has_guide"]("new"))
+
+    def test_upgrade_accepts_only_generated_auth_for_this_host(self):
+        host = "login.example.org"
+        old = EDGE["render"](host).encode()
+        new = EDGE["render"](host, guide=True).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tls").mkdir()
+            (root / "core.json").write_bytes(b"unchanged")
+            files = {"auth.toml": (new, 0o640, 65534), "core.json": (b"unchanged", 0o600, 0)}
+            lstat = Path.lstat
+
+            def owner(path):
+                if path.name not in files:
+                    return lstat(path)
+                mode, gid = files[path.name][1:]
+                return SimpleNamespace(st_uid=0, st_gid=gid, st_mode=mode)
+
+            with patch.object(Path, "lstat", owner):
+                path = root / "auth.toml"
+                for generated in (old, new):
+                    path.write_bytes(generated)
+                    self.assertEqual(PREP["validate_installed"](root, files, host), generated == old)
+                    self.assertEqual(path.read_bytes(), generated)
+                for altered in (old + b"\n# custom", EDGE["render"]("other.example.org").encode()):
+                    path.write_bytes(altered)
+                    with self.assertRaises(ValueError):
+                        PREP["validate_installed"](root, files, host)
+                path.write_bytes(old)
+                (root / "core.json").write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    PREP["validate_installed"](root, files, host)
+
+    def test_manifest_requires_consistent_version_and_platforms(self):
+        validate = HEALTH["guide_packages"]
+        manifest = {"schema": 1, "channel": "release", "version": "5.4.0", "clients": []}
+        self.assertEqual(validate(manifest), [])
+        package = {"file": "Client.pkg", "platform": "macos-arm64", "sha256": "a" * 64, "bytes": 150}
+        for changes in ({"version": None}, {"channel": "invalid"}, {"clients": [package, package]},
+                        {"clients": [dict(package, file="../other.pkg")]},
+                        {"clients": [dict(package, platform="windows-x64")]},
+                        {"clients": [dict(package, sha256="invalid")]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate({**manifest, **changes})
+
+    def test_health_requires_local_redirect_and_downloadable_package(self):
+        location = "https://login.example.org/"
+        package = {"file": "Client.pkg", "platform": "macos-arm64", "sha256": "a" * 64, "bytes": 150}
+
+        def curl(command, **kwargs):
+            path = command[-1].split("login.example.org", 1)[1]
+            status, body, to = 200, b"asset", ""
+            if "well-known" in path:
+                body = b'{"private_access_version":1,"private_access_required":true}'
+            elif path in ("/", "/core/download/"):
+                body = b'<meta name="jms-private-access">'
+            elif path == "/download/manifest.json":
+                body = json.dumps({"schema": 1, "version": "dev", "channel": "preview", "clients": [package]}).encode()
+            elif path == "/download/client/Client.pkg":
+                self.assertIn("--head", command)
+                body = b"Content-Disposition: attachment\r\nContent-Length: 150\r\n"
+            elif path == "/ui/?test=private" and "Accept: text/html" in command:
+                status, to = 302, location
+            elif path.endswith("/lease/"):
+                status = 401
+            elif path not in ("/core/auth/login/", "/api/v1/settings/client/compatibility/",
+                              "/download/guide.js", "/download/guide.css", "/download/languages.js"):
+                status = 404
+            return SimpleNamespace(stdout=body + f"\n{status}\n{to}".encode())
+
+        def check():
+            HEALTH["check_auth"]("login.example.org", "127.0.0.1:8443", "site.crt", True, guide=True)
+
+        with patch("subprocess.run", side_effect=curl):
+            check()
+            package["bytes"] = 1
+            with self.assertRaisesRegex(ValueError, "size"):
+                check()
+            package["bytes"] = 150
+            location = "https://other.example.org/"
+            with self.assertRaisesRegex(ValueError, "redirect"):
+                check()
+
     def test_network_consistency(self):
         gw = {"PEER_POOL": "10.203.77.0/24", "SERVICE_VIP": "10.203.77.1", "UDP_PORT": "443"}
         validate = PREP["validate_network"]
