@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$TEST_ROOT"
 python3 -B tests/test_jumpgate_streams.py
 python3 -B tests/test_gateway_fragments.py
+python3 -B tests/test_gateway_drain.py
 printf 'PASS: stream plans, backend handover, trust boundaries and live publication checks\n'
 export JS_CONFIG_DIR="$TEST_TMP_ROOT/gateway-test"
 mkdir -p "$JS_CONFIG_DIR"
@@ -280,6 +281,16 @@ printf 'PASS: live issuer capability keeps the same Core while NGINX has no sock
   for WEB_GATEWAY in nginx jumpgate nginx; do
     assert_eq "$web_only" "$(apply_gateway)"
   done
+  (
+    python3() {
+      if [[ "$2" == */gateway_drain.py ]]; then return "$busy"; fi
+      command python3 "$@"
+    }
+    busy=0
+    assert_contains "$(apply_gateway 3)" '--no-deps --timeout 3 web'
+    busy=1
+    assert_contains "$(apply_gateway 3)" "$web_only"
+  )
   cap=''
   assert_contains "$(apply_gateway)" '--wait-timeout 180 core'
   mount=''
@@ -418,10 +429,18 @@ assert_eq nginx "$(get_config WEB_GATEWAY)"
 assert_eq 0 "$(has_config WEB_GATEWAY_MIGRATION_PENDING)"
 set_config CURRENT_VERSION "$VERSION"
 check_gateway_health() { return 1; }
+gateway_prepare_files() { [[ "$1" == --probe && "${probe_fail:-0}" == 0 ]]; }
 apply_gateway() { get_web_gateway >>"$JS_CONFIG_DIR/switches"; [[ "$WEB_GATEWAY" != "$fail_engine" ]]; }
 if finish_web_gateway 2>/dev/null; then fail 'failed Web health was accepted'; fi
 [[ ! -e "$JS_CONFIG_DIR/switches" ]] || fail 'failed start changed gateway'
 fail_engine=jumpgate
+if probe_fail=1 manage_web_gateway jumpgate >/dev/null 2>&1; then fail 'failed candidate was accepted'; fi
+for invalid in 0 -1 03 76 1s; do
+  set_config WEB_GATEWAY_SWITCH_TIMEOUT "$invalid"
+  if manage_web_gateway jumpgate >/dev/null 2>&1; then fail 'invalid timeout accepted'; fi
+done
+remove_config WEB_GATEWAY_SWITCH_TIMEOUT
+[[ ! -e "$JS_CONFIG_DIR/switches" ]] || fail 'preflight failure stopped the live engine'
 if manage_web_gateway jumpgate >/dev/null 2>&1; then fail 'unhealthy switch was accepted'; fi
 assert_eq nginx "$(get_config WEB_GATEWAY)"
 assert_eq $'jumpgate\nnginx' "$(cat "$JS_CONFIG_DIR/switches")"

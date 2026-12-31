@@ -339,6 +339,7 @@ function handoff_gateway_streams() {
 }
 
 function apply_gateway() {
+  local switch_timeout=${1:-}
   local desired cmd gateway_live_core_image= desired_origin= current_origin= current_mount= desired_mount=
   local trust_file trust_before
   local -a up=(up -d --pull never --no-deps)
@@ -374,6 +375,17 @@ function apply_gateway() {
   fi
   # Release old host ports before Docker tries to publish them on Web.
   handoff_gateway_streams "$cmd" || return 1
+  # The two engines share host sockets and the trusted sender IP. Compose
+  # must release the previous container before it can start its replacement.
+  # Restrict the shorter stop budget to this one Web recreation.
+  if [[ -n "$switch_timeout" ]]; then
+    if python3 -B "$SCRIPT_DIR/gateway_drain.py"; then
+      up+=(--timeout "$switch_timeout")
+      log_warn "Web connections still open after ${switch_timeout}s may be terminated. Reconnect after the engine change."
+    else
+      log_warn "Stream sessions active or indeterminate. Keeping the normal Web shutdown period."
+    fi
+  fi
   ${cmd} "${up[@]}" web || return 1
   check_gateway_health "$desired" || return 1
   # Reconcile real SSO configuration changes only. Never start a standby Core.
@@ -435,7 +447,7 @@ function finish_web_gateway() {
 # upgrade or silently replace a failed JumpGate with a less restrictive engine.
 function switch_web_gateway() (
   local target=$1 old previous configured image planned_gateway current active_id local_id
-  local private_mode
+  local private_mode switch_timeout=''
   private_mode=$(get_config PRIVATE_ACCESS_MODE off) || return 1
   private_access_guard || return 1
   if [[ "$target" == nginx && "${private_mode:-off}" != off ]]; then
@@ -462,10 +474,23 @@ function switch_web_gateway() (
   configured=$(has_config WEB_GATEWAY)
   local WEB_GATEWAY=$target
   plan_web_gateway || return 1
+  if [[ "$old" != absent && "$old" != "$target" && "${private_mode:-off}" == off ]]; then
+    switch_timeout=$(get_config WEB_GATEWAY_SWITCH_TIMEOUT 3) || return 1
+    if [[ ! "$switch_timeout" =~ ^([1-9]|[1-6][0-9]|7[0-5])$ ]]; then
+      log_error "WEB_GATEWAY_SWITCH_TIMEOUT must be between 1 and 75 seconds"
+      return 1
+    fi
+    # Exercise the actual entrypoint and health check with disposable mounts
+    # and no host publications before changing any files or stopping Web.
+    gateway_prepare_files --probe "$image" || {
+      log_error "Target gateway startup preflight failed. The current Web service is unchanged."
+      return 1
+    }
+  fi
   if [[ "$target" == nginx && "$old" != nginx ]]; then
     log_warn "NGINX does not enforce JumpGate policies or serve the gateway console. Active Web and stream connections may reconnect."
   fi
-  if apply_gateway && persist_web_gateway && gen_safe_config >/dev/null; then
+  if apply_gateway "$switch_timeout" && persist_web_gateway && gen_safe_config >/dev/null; then
     return 0
   fi
   log_error "Could not activate $target. Restoring the previous selection."
