@@ -17,7 +17,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
-      JUMPGATE_STATIC_ROOTS: /auth-static
+      JUMPGATE_STATIC_ROOTS: /auth-static:/opt/private-access/guide:/opt/private-access/download:/opt/private-access/download/client
     restart: unless-stopped
     ports:
       - "443:8443/tcp"

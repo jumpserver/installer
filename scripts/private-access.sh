@@ -20,13 +20,13 @@ snapshot() {
   systemctl is-active --quiet jms-private-access && python3 "$health" --snapshot "$status" "$vip" "$@"
 }
 verify_site() {
-  python3 "$SCRIPT_DIR/prepare-private-access.py" --check --config "$CONFIG_DIR" --volume "$base" \
-    --image "$(gateway_image)" --host "$host" --endpoint "$(get_config PRIVATE_ACCESS_ENDPOINT)" \
-    --vip "$vip" --trusted-proxies "$(private_access_trusted_proxies)" \
-    --group "$(get_config PRIVATE_ACCESS_GROUP)" --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)"
+  private_access_auth_config --check
 }
 auth_health() {
-  python3 "$health" --auth "$host" "$1" "$base/$(gateway_data_name)/private-access/tls/server.crt" "${@:2}"
+  local dir="$base/$(gateway_data_name)/private-access"
+  local -a options=()
+  if grep -qx 'id = "private-access-guide"' "$dir/auth.toml"; then options+=(--guide); fi
+  python3 "$health" --auth "$host" "$1" "$dir/tls/server.crt" "${options[@]}" "${@:2}"
 }
 validate_runtime() {
   python3 "$SCRIPT_DIR/check-private-access-ports.py" --runtime "$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')"
@@ -175,6 +175,14 @@ fi
 private_access_guard
 [[ "$(get_config HTTPS_PORT)" == 443 ]] || die "Expected HTTPS 443"
 gateway_core_issuer_mount jumpgate || die "Private access requires local Core and JumpGate SSO"
+network=()
+if [[ ${2:-} == --network ]]; then
+  [[ "$mode" == off && $# -ge 6 ]] || die "Use setup --network POOL VIP UDP_PORT only when private access is off"
+  network=(--pool "$3" --udp-port "$5")
+  requested_vip=$4
+  shift 5
+  set -- setup "$@"
+fi
 sh "$PROJECT_DIR/assets/private-access/install.sh" --check
 image=$(get_config PRIVATE_ACCESS_CORE_IMAGE "$(get_image_namespace)/core:$VERSION")
 docker run --rm --pull never --network none --entrypoint /bin/sh "$image" -ec \
@@ -193,8 +201,16 @@ endpoint=${3:-$(get_config PRIVATE_ACCESS_ENDPOINT "$host:443")}
 docker exec -e "GROUP_ID=$group" jms_core python apps/manage.py shell -c 'import os; from users.models import UserGroup; UserGroup.objects.get(pk=os.environ["GROUP_ID"])'
 sh "$PROJECT_DIR/assets/private-access/install.sh"
 vip=$(sed -n 's/^SERVICE_VIP=//p' "$conf/gateway.env")
+network_backup=
+if (( ${#network[@]} )); then
+  [[ -n "$requested_vip" && -f "$conf/gateway.env" && ! -L "$conf/gateway.env" ]] || die "Invalid gateway configuration"
+  vip=$requested_vip
+  network_backup=$(mktemp "$conf/.gateway.env.XXXXXX")
+  cp "$conf/gateway.env" "$network_backup"
+  trap 'mv -f "$network_backup" "$conf/gateway.env"' EXIT
+fi
 python3 "$SCRIPT_DIR/prepare-private-access.py" --config "$CONFIG_DIR" --volume "$base" --image "$(gateway_image)" \
-  --vip "$vip" --trusted-proxies "$(private_access_trusted_proxies)" \
+  --vip "$vip" "${network[@]}" --trusted-proxies "$(private_access_trusted_proxies)" \
   --host "$host" --endpoint "$endpoint" --group "$group" --subnet "$(get_config DOCKER_SUBNET)" --subnet "$(get_config DOCKER_EXECUTOR_SUBNET)"
 backup=$(mktemp "$CONFIG_DIR/private-access/.config.XXXXXX")
 cp "$CONFIG_FILE" "$backup"
@@ -202,6 +218,7 @@ restore(){
   rc=$?
   trap - EXIT
   mv -f "$backup" "$CONFIG_FILE"
+  if [[ -n "$network_backup" ]]; then mv -f "$network_backup" "$conf/gateway.env"; fi
   if [[ "$mode" == off ]]; then systemctl disable --now jms-private-access || true; fi
   if [[ "$started" == 1 ]]; then
     cmd=$(get_docker_compose_cmd_line) && $cmd up -d --no-deps --wait --wait-timeout 210 core web
@@ -225,6 +242,7 @@ for i in {1..30}; do
   if systemctl is-active --quiet jms-private-access && python3 -c 'import json,sys,time; s=json.load(open(sys.argv[1]));sys.exit(not (s["policy_synced"] and abs(time.time()*1000-s["observed_at_ms"])<8000))' "$status" 2>/dev/null; then
     trap - EXIT
     rm -f "$backup"
+    if [[ -n "$network_backup" ]]; then rm -f "$network_backup"; fi
     echo "Private access pilot ready. Existing public endpoints retained. Sign in at https://$host"
     exit 0
   fi
