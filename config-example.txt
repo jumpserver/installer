@@ -137,6 +137,9 @@ HTTP_PORT=80
 # nginx keeps the Web and TCP/UDP ports but disables JumpGate policies and console.
 # Valid values: auto, jumpgate, nginx
 WEB_GATEWAY=auto
+# EE manual engine change only. Grace in seconds for existing Web connections
+# when no active TCP stream or published UDP listener is detected (1-75).
+# WEB_GATEWAY_SWITCH_TIMEOUT=3
 
 # Enterprise single-node preview. Use ./jmsctl.sh private-access setup --user USERNAME.
 # PRIVATE_ACCESS_MODE=off

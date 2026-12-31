@@ -14,6 +14,8 @@ cd /opt/current/installer
 ./jmsctl.sh gateway streams
 ```
 
+For a manual switch between engines, the installer first starts the candidate with isolated mounts and no public ports. When there are no active published TCP streams and no UDP publications, Compose gives the old Web container 3 seconds to exit. Set `WEB_GATEWAY_SWITCH_TIMEOUT=75` in `config.txt` for the full grace period (allowed range 1–75 seconds). Active Web requests and WebSockets may be interrupted. The check is a snapshot. Active asset streams, unknown socket state, upgrades and ordinary stops keep the original timeout.
+
 `check` validates the selected engine without stopping Web. `status` shows the configured and actual engine separately. The shortcuts `./jmsctl.sh gateway nginx` and `./jmsctl.sh gateway jumpgate` preflight the target and persist the same key after a healthy start. A failed preflight leaves the current service running. If activation fails after replacement, the installer attempts to restore the previous engine and reports failure. Fix any pending edits before the next restart.
 
 Both commands use the installed image without a pull or a database migration. With a compatible EE Core, changing only the engine recreates just `jms_web`. Active Web, WebSocket and TCP connections can drop. When console SSO is configured, Core keeps a read-only mount of the issuer directory. The menu and both SSO endpoints follow the live local issuer. NGINX has no access to that directory. Reload the browser after a switch.
