@@ -94,9 +94,31 @@ def has_guide(image):
     return subprocess.check_output(["docker", "image", "inspect", "-f", label, image], text=True).strip() == "1"
 
 
-def documents(args):
-    root = args.config / "private-access"
+def requested_network(args):
+    if args.pool is None and args.udp_port is None:
+        return None
+    require(not args.check and not args.refresh_auth and args.pool and args.vip and args.udp_port,
+            "provide a pool, service IP and UDP port together during setup")
     gateway = gateway_settings(HOST / "gateway.env")
+    gateway.update(PEER_POOL=args.pool, SERVICE_VIP=args.vip, UDP_PORT=args.udp_port)
+    validate_network(gateway, args.endpoint, args.trusted_proxies, args.vip)
+    return gateway
+
+
+def network_config(content, network):
+    # Keep the deployment's comments and container assignments unchanged.
+    lines = []
+    for line in content.splitlines():
+        key = line.partition("=")[0]
+        if key in {"PEER_POOL", "SERVICE_VIP", "UDP_PORT"}:
+            line = f"{key}={network[key]}"
+        lines.append(line)
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def documents(args, network=None):
+    root = args.config / "private-access"
+    gateway = network or gateway_settings(HOST / "gateway.env")
     net, vip = validate_network(gateway, args.endpoint, args.trusted_proxies, args.vip)
     for subnet in args.subnet:
         if subnet:
@@ -181,7 +203,8 @@ def validate_installed(dest, files, host):
 def prepare(args):
     require(os.geteuid() == 0, "private access preparation requires root")
     require(STATUS.is_dir() and not STATUS.is_symlink(), "install the host service and status directory first")
-    files = documents(args)
+    network = requested_network(args)
+    files = documents(args, network)
     base = WEB["gateway_dir"](args.volume)
     dest = base / "private-access"
     marker = args.config / "private-access/active"
@@ -200,6 +223,9 @@ def prepare(args):
         for name, values in files.items():
             WEB["replace"](dest / name, *values)
         WEB["replace"](marker, b"private-access-v1\n", 0o600, 0)
+        if network:
+            path = HOST / "gateway.env"
+            WEB["replace"](path, network_config(private_text(path), network), 0o600, 0)
         print("Staged private access files. Validate the full gateway before starting services.")
 
 
@@ -215,6 +241,8 @@ def main():
     parser.add_argument("--subnet", action="append", default=[])
     parser.add_argument("--trusted-proxies", default="")
     parser.add_argument("--vip")
+    parser.add_argument("--pool")
+    parser.add_argument("--udp-port")
     parser.add_argument("--seconds", type=int, default=120)
     prepare(parser.parse_args())
 

@@ -15,6 +15,25 @@ HEALTH = runpy.run_path(str(SCRIPTS / "private-access-health.py"))
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_initial_network_override_preserves_host_settings(self):
+        override = PREP["requested_network"]
+        args = SimpleNamespace(check=False, refresh_auth=False, pool=None, udp_port=None,
+                               endpoint="192.0.2.1:4443", trusted_proxies="", vip="10.25.1.1")
+        self.assertIsNone(override(args))
+        original = ("# local\nBUSINESS_CONTAINER=jms_web\nCORE_CONTAINER=jms_core\n"
+                    "PEER_POOL=10.203.77.0/24\nSERVICE_VIP=10.203.77.1\nUDP_PORT=443\n")
+        with patch.dict(override.__globals__, private_text=lambda _: original):
+            args.pool, args.udp_port = "10.25.1.0/25", "4443"
+            network = override(args)
+            result = PREP["network_config"](original, network).decode()
+            self.assertEqual(result, original.replace("10.203.77.0/24", args.pool)
+                             .replace("10.203.77.1", args.vip).replace("443", "4443"))
+            for changes in [dict(check=True), dict(refresh_auth=True), dict(udp_port="443"),
+                            dict(pool="10.25.1.0/23"), dict(vip="10.25.2.1"),
+                            dict(trusted_proxies="10.25.0.0/16"), dict(pool="10.25.1.0/25\nOTHER=1")]:
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    override(SimpleNamespace(**{**vars(args), **changes}))
+
     def test_private_guide_is_local_and_preserves_auth_contract(self):
         legacy = EDGE["render"]("login.example.org")
         guide = EDGE["render"]("login.example.org", guide=True)
