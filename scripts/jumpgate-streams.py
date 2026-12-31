@@ -37,7 +37,7 @@ EXTRA_FIELDS = {"protocol", "published_address", "endpoints", "display_name", "a
 
 def settings(path):
     keys = {k for rows in SERVICES.values() for k, *_ in rows}
-    keys.update(("SSL_CERTIFICATE", "SSL_CERTIFICATE_KEY"))
+    keys.update(("SSL_CERTIFICATE", "SSL_CERTIFICATE_KEY", "PRIVATE_ACCESS_MODE"))
     keys.update(("USE_LB", "JUMPGATE_TRUSTED_PROXIES", "HTTP_PORT", "HTTPS_PORT", "JUMPGATE_CONSOLE_PORT", "JUMPGATE_STREAM_SUBNET", "DOCKER_SUBNET",
                  "DOCKER_EXECUTOR_SUBNET", "USE_IPV6", "JUMPGATE_TCP_PROXY_STREAMS",
                  "JUMPGATE_TCP_TRUSTED_PROXIES"))
@@ -50,7 +50,8 @@ def settings(path):
         if eq and key in keys:
             values[key] = value.strip()
     for key in keys:
-        if key in os.environ:
+        # Publication policy must match config.txt and the selected Compose overlay.
+        if key != "PRIVATE_ACCESS_MODE" and key in os.environ:
             values[key] = os.environ[key]
     for current, legacy in aliases.items():
         if legacy in values:
@@ -444,18 +445,23 @@ def verify_live(cfg, streams, receivers, actual, nginx=False):
             "docker", "exec", "-u", "65534:65534", "jms_web", "jumpgate", "ctl",
             "--socket", "/run/jumpgate/control.sock", "topology"]))
         listeners = {s["name"]: s for s in topology["streams"]}
+    private_only = cfg.get("PRIVATE_ACCESS_MODE") == "private"
+    if private_only and ports:
+        raise ValueError("private Web must not publish host ports")
     rows = []
     for name, want in streams.items():
         proto = want["protocol"]
         host, external = publication(want["published_address"])
         target = publication(want["bind"])[1]
         listen = listeners.get(name, {})
-        if (not any(key == f"{target}/{proto}" and num == str(external)
-                    and (ip == str(host) or not ip and host.is_unspecified) for key, ip, num in ports)
+        mapped = any(key == f"{target}/{proto}" and num == str(external)
+                     and (ip == str(host) or not ip and host.is_unspecified) for key, ip, num in ports)
+        if ((not private_only and not mapped)
                 or any(listen.get(k) != want[k] for k in ("protocol", "bind", "published_address"))
                 or ("proxy_protocol" in want and listen.get("proxy_protocol") != want["proxy_protocol"])):
             raise ValueError(f"gateway listener or Docker mapping missing or incorrect for {name}")
-        rows.append(f"{proto.upper()} {want['published_address']} -> {name} -> "
+        address = f"VIP:{target}" if private_only else want['published_address']
+        rows.append(f"{proto.upper()} {address} -> {name} -> "
                     + ", ".join(listen["configured_endpoints"]))
     return "\n".join(rows)
 

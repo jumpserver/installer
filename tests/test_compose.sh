@@ -20,6 +20,7 @@ default_config=$(
   export JS_CONFIG_DIR="${test_dir}"
   . ./scripts/utils.sh
   compose_cmd=$(get_docker_compose_cmd_line)
+  [[ "$compose_cmd" != *"compose/private-"* ]] || fail 'ordinary installations must not load private access'
   if [[ "${compose_cmd}" == *'compose/ai.yml'* ]]; then
     fail 'default Compose command must not include the removed AI service'
   fi

@@ -1,0 +1,38 @@
+services:
+  web:
+    ports: !reset []
+    environment:
+      JUMPGATE_SSO_ORIGIN: https://${PRIVATE_ACCESS_VIP:?}
+  core:
+    environment:
+      JMS_PRIVATE_ACCESS_MODE: private
+      JMS_JUMPGATE_SSO_ORIGIN: https://${PRIVATE_ACCESS_VIP:?}
+      JMS_JUMPWAF_SSO_ORIGIN: https://${PRIVATE_ACCESS_VIP:?}
+  private-auth:
+    image: ${NAMESPACE:-jumpserver}/web:${VERSION}
+    container_name: jms_private_auth
+    entrypoint: ["/usr/local/bin/jumpgate", "serve", "/etc/jumpgate/auth.toml"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      JUMPGATE_STATIC_ROOTS: /auth-static
+    restart: unless-stopped
+    ports:
+      - "443:8443/tcp"
+    volumes:
+      - type: bind
+        source: ${VOLUME_DIR}/${JMS_GATEWAY_DIR:-jumpgate}/private-access/auth.toml
+        target: /etc/jumpgate/auth.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${VOLUME_DIR}/${JMS_GATEWAY_DIR:-jumpgate}/private-access/tls
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${VOLUME_DIR}/core/data/static:/auth-static:ro
+    networks: [net]

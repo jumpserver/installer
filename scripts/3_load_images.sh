@@ -98,6 +98,10 @@ function main() {
   case "$image_scope" in
     all|business) ;;
     jdmc) is_jdmc_enabled || return 1 ;;
+    private-access)
+      gateway_enabled || return 1
+      local DEFER_VIRTUALAPP_RESOURCES=1
+      ;;
     *) log_error "Unknown image group: $image_scope"; return 2 ;;
   esac
   check_jdmc_deployment || return 1

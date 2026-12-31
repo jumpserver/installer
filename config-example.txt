@@ -138,6 +138,10 @@ HTTP_PORT=80
 # Valid values: auto, jumpgate, nginx
 WEB_GATEWAY=auto
 
+# Enterprise single-node preview. Use ./jmsctl.sh private-access setup --user USERNAME.
+# PRIVATE_ACCESS_MODE=off
+# PRIVATE_ACCESS_ENDPOINT=192.0.2.10:443
+
 # Enable the enterprise console for a single HTTPS origin, without a trailing slash.
 # Requires Core and Web on this node, a valid HTTPS certificate and rbac.view_jdmc.
 # JUMPGATE_SSO_ORIGIN=https://jumpserver.example.com

@@ -26,6 +26,11 @@ done
 ce_images=$(USE_XPACK=0 OFFLINE_IMAGE_SERVICES='core,razor,magnus,nec' get_images)
 [[ "${ce_images}" != *'/razor:'* && "${ce_images}" != *'/magnus:'* && "${ce_images}" != *'/nec:'* ]] || fail 'CE must exclude the Razor bundle'
 
+private_images=$(image_scope=private-access VERSION=dev-ee NAMESPACE=offline/jms \
+  INCLUDE_PANDA_IMAGE=1 INCLUDE_VIDEO_WORKER_IMAGE=1 get_images)
+assert_eq 'offline/jms/core:dev-ee offline/jms/web:dev-ee' "$private_images" 'private preflight must load just the two ingress dependencies'
+printf 'PASS: private preflight selects only Core and Web for the target release\n'
+
 IMAGE_DIR="${test_dir}/images"
 mkdir -p "${IMAGE_DIR}"
 set_config VOLUME_DIR "${test_dir}/volume"

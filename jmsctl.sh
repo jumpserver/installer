@@ -31,6 +31,7 @@ function usage() {
   echo
   echo "Management Commands: "
   if gateway_bundled; then
+    echo "  private-access setup|doctor|status|plan|enforce|confirm|rollback   Manage private access"
     echo "  gateway status|streams|check [nginx|jumpgate]|render|apply|console|ctl   Manage EE Web"
     echo "  gateway nginx|jumpgate   Switch engines in the installed Web image"
   fi
@@ -444,6 +445,7 @@ function main() {
   fi
 
   case "$action" in
+    private-access) bash "$SCRIPT_DIR/private-access.sh" "${@:2}" ;;
     gateway) manage_web_gateway "${@:2}" ;;
     start|restart) start_or_restart_jumpserver ;;
     stop|down|close|pull|status|tail|raw|cmd|reconfig) run_compose_command "$@" ;;

@@ -329,6 +329,34 @@ function get_docker_compose_cmd_line() {
     [[ -n "$stream_overlay" && "$stream_overlay" != *[[:space:]]* ]] || return 1
     cmd+=" -f $stream_overlay"
   fi
+  local mode
+  mode=$(get_config PRIVATE_ACCESS_MODE off) || return 1
+  mode=${mode:-off}
+  if [[ "$mode" != private && -e "${CONFIG_DIR:-/opt/jumpserver/config}/private-access/private-only" ]]; then
+    log_error "Private-only protection is active. Restore through the management channel." >&2
+    return 1
+  fi
+  if [[ "$mode" != off ]]; then
+    if [[ "$gateway" != jumpgate || "$managed_web" != 1 || "$core_issuer" != 1 ||
+          ! "$mode" =~ ^(pilot|private)$ || ! -f "$CONFIG_DIR/private-access/active" ]]; then
+      log_error "Invalid private access setup. Use jmsctl.sh private-access setup." >&2
+      return 1
+    fi
+    # A development overlay belongs to the installed release only. Never
+    # migrate a new database with a Core image pinned to an older version.
+    if [[ "$(get_config CURRENT_VERSION)" != "$VERSION" ]]; then
+      cmd="env PRIVATE_ACCESS_CORE_IMAGE= $cmd"
+    fi
+    cmd+=" -f compose/private-access.yml"
+    if [[ "$mode" == private ]]; then
+      [[ -f "$CONFIG_DIR/private-access/private-only" ]] || {
+        log_error "Direct change to private-only mode blocked. Verify the pilot before cutover." >&2
+        return 1
+      }
+      cmd+=" -f compose/private-only.yml"
+      (set -o pipefail; ${cmd} config --format json | python3 "$SCRIPT_DIR/check-private-access-ports.py") || return 1
+    fi
+  fi
   echo "${cmd}"
 }
 
